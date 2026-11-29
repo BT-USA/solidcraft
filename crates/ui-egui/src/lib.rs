@@ -4281,7 +4281,12 @@ impl SolveApp {
     }
 
     pub fn set_status(&mut self, s: impl Into<String>, error: bool) {
-        let (text, at) = (i18n::tr_diagnostic(&s.into()), now_ms());
+        self.set_localized_status(i18n::tr_diagnostic(&s.into()), error);
+    }
+
+    /// Show text as formatted, so literal values such as file names are preserved.
+    fn set_localized_status(&mut self, text: String, error: bool) {
+        let at = now_ms();
         self.messages.push(&text, error, at);
         self.status = Some((text, at, error));
         self.status_is_tool_hint = false;
