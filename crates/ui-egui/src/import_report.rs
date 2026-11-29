@@ -578,7 +578,7 @@ mod tests {
         assert!(app.import_report.as_ref().is_some_and(|s| s.open), "Plugins › Last import report… opens it again");
     }
 
-    /// #990: Save report… says where the report went. A picked path whose name is the English
+    /// Save report… says where the report went. A picked path whose name is the English
     /// stitch diagnostic stays literal in the German status.
     #[cfg(unix)]
     #[test]

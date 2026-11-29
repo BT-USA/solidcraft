@@ -3869,6 +3869,84 @@ M30
         assert_eq!(asked(&app, "a.step", Some(false)), Some(Value::Bool(false)), "the caller's choice stays");
         assert_eq!(asked(&app, "a.stl", None), None, "a mesh has no folders");
     }
+
+    /// A file whose name is the English stitch diagnostic. The colon keeps these tests on Unix.
+    #[cfg(unix)]
+    const STITCH_FILE: &str = "Stitch result `A` remains open (boundary edges: 2).sc";
+
+    #[cfg(unix)]
+    fn stitch_path(dir: &std::path::Path) -> String {
+        dir.join(STITCH_FILE).to_string_lossy().into_owned()
+    }
+
+    #[cfg(unix)]
+    fn status_line(app: &SolveApp) -> String {
+        app.status.as_ref().map(|status| status.0.clone()).unwrap_or_default()
+    }
+
+    /// a finished native export (`land_now`, not the wasm copy) says where it saved, and a
+    /// file name that equals an English stitch diagnostic is not rewritten into German.
+    #[cfg(unix)]
+    #[test]
+    fn german_export_status_keeps_a_stitch_diagnostic_file_name() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.preferences.language = "de".into();
+        let _language = solidcraft_ui_text::scope("de");
+        let path = stitch_path(&h.dir);
+        completed_open(&mut h.app, Request::new(&path, Kind::ExportDxf), Session::default());
+        let mut running = h.app.file_load.running.take().expect("the export is running");
+        running.ready = Some(running.rx.recv().expect("the export finished"));
+        land_now(&mut h.app, running);
+        let status = status_line(&h.app);
+        assert_eq!(status, format!("Gespeichert: {path}"));
+        assert!(!status.contains("Das Ergebnis des Vernähens"), "{status}");
+    }
+
+    /// `recovered` names the path it brought back. A blank design has nothing for
+    /// `say_newer_file` or `say_plugin_data` to say afterwards, so that line is what remains.
+    #[cfg(unix)]
+    #[test]
+    fn german_recovered_status_keeps_a_stitch_diagnostic_file_name() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.preferences.language = "de".into();
+        let _language = solidcraft_ui_text::scope("de");
+        let path = stitch_path(&h.dir);
+        let request = Request::new(&path, Kind::Recover { id: "kept".into(), dir: None });
+        recovered(&mut h.app, &request);
+        let status = status_line(&h.app);
+        assert_eq!(status, format!("recovered {path}: save it to keep it"));
+        assert!(!status.contains("Das Ergebnis des Vernähens"), "{status}");
+    }
+
+    /// a design that lands in a tab behind names that file, not a translated diagnostic.
+    #[cfg(unix)]
+    #[test]
+    fn german_opened_behind_status_keeps_a_stitch_diagnostic_file_name() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.preferences.language = "de".into();
+        let _language = solidcraft_ui_text::scope("de");
+        let path = stitch_path(&h.dir);
+        completed_open(&mut h.app, Request::new(&path, Kind::Open), Session::default());
+        let mut running = h.app.file_load.running.take().expect("the open is running");
+        running.ready = Some(running.rx.recv().expect("the open finished"));
+        behind(&mut h.app, running);
+        let status = status_line(&h.app);
+        assert_eq!(status, format!("{STITCH_FILE} in einem neuen Tab geöffnet"));
+        assert!(!status.contains("Das Ergebnis des Vernähens"), "{status}");
+    }
+
+    /// the same sentence, shown as an engine diagnostic and not as a file name, is still
+    /// translated.
+    #[cfg(unix)]
+    #[test]
+    fn german_status_translates_a_bare_stitch_diagnostic() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.preferences.language = "de".into();
+        let _language = solidcraft_ui_text::scope("de");
+        h.app.set_status("Stitch result `A` remains open (boundary edges: 2).", true);
+        assert_eq!(status_line(&h.app), "Das Ergebnis des Vernähens `A` bleibt offen (Randkanten: 2).");
+    }
+
     #[test]
     fn interactive_import_folder_question_draws_a_dialog() {
         let mut app = SolveApp::new(Session::default(), Default::default());

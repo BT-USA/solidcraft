@@ -6592,7 +6592,7 @@ mod app_bar_tests {
         assert_eq!(saved, *h.app.session.doc);
     }
 
-    /// #990: Download design says which file it handed over. The name is the English stitch
+    /// Download design says which file it handed over. The name is the English stitch
     /// diagnostic plus `.sc`, and German must not rewrite that name.
     #[cfg(unix)]
     #[test]
