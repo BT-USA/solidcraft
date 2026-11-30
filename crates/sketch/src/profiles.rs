@@ -2564,12 +2564,13 @@ fn full_circle(lp: &Loop2) -> Option<(Vec2, f64)> {
     (sweep.abs() >= TAU - 1e-6 && radius.is_finite() && radius > 0.0 && center.is_finite()).then_some((center, radius))
 }
 
-/// Whether `p` is strictly inside a full circle. The containment polyline sags inward by up to
-/// [`CONTAINS_TOL`] and its box is inset by that sag, so a concentric ring narrower than the sag
-/// was read as two discs (#1659). A point on the circle is outside, so coincident circles stay
-/// two profiles. Partial arcs and other curves stay on the polyline.
+/// Whether `p` is strictly inside a full circle, by more than [`MERGE_TOL`]. The containment
+/// polyline sags inward by up to [`CONTAINS_TOL`] and its box is inset by that sag, so a
+/// concentric ring narrower than the sag was read as two discs (#1659). A gap thinner than the
+/// merge tolerance is the same circle drawn twice, one hole of whatever is around it (#10521),
+/// not a ring. Partial arcs and other curves stay on the polyline.
 fn full_circle_holds(lp: &Loop2, p: Vec2) -> bool {
-    full_circle(lp).is_some_and(|(center, radius)| p.is_finite() && p.dist(center) < radius.abs())
+    full_circle(lp).is_some_and(|(center, radius)| p.is_finite() && p.dist(center) < radius.abs() - MERGE_TOL)
 }
 
 /// Analytic box of a full circle, centre ± (|r|, |r|). `None` when the loop is not one.
