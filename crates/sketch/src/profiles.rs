@@ -1254,7 +1254,11 @@ struct IslandLoop {
 impl IslandLoop {
     fn new(lp: Loop2, ids: Vec<String>, comp: usize, complete: Option<Vec<String>>, key: (u8, usize, usize)) -> IslandLoop {
         let poly = lp.polyline(CONTAINS_TOL);
-        let bounds = poly.bounds();
+        // The polyline box is inset by the chord sag. A full circle's nest box is the circle.
+        let bounds = match full_circle_box(&lp) {
+            Some(circle) => poly.bounds().union(&circle),
+            None => poly.bounds(),
+        };
         let area = lp.signed_area().abs();
         IslandLoop { lp, poly, ids, alternates: Vec::new(), comp, complete, key, bounds, area }
     }
@@ -2552,6 +2556,30 @@ fn polyline_through(seg: &Seg2, ends: &[Vec2], tol: f64) -> Vec<Vec2> {
     out
 }
 
+/// Centre and positive radius of a loop that is one full circle. A reversed circle is still one
+/// arc, with a negative sweep. `None` for a partial arc or any other loop.
+fn full_circle(lp: &Loop2) -> Option<(Vec2, f64)> {
+    let [seg] = lp.segs.as_slice() else { return None };
+    let Seg2::Arc { center, radius, sweep, .. } = *seg else { return None };
+    (sweep.abs() >= TAU - 1e-6 && radius.is_finite() && radius > 0.0 && center.is_finite()).then_some((center, radius))
+}
+
+/// Whether `p` is strictly inside a full circle. The containment polyline sags inward by up to
+/// [`CONTAINS_TOL`] and its box is inset by that sag, so a concentric ring narrower than the sag
+/// was read as two discs (#1659). A point on the circle is outside, so coincident circles stay
+/// two profiles. Partial arcs and other curves stay on the polyline.
+fn full_circle_holds(lp: &Loop2, p: Vec2) -> bool {
+    full_circle(lp).is_some_and(|(center, radius)| p.is_finite() && p.dist(center) < radius.abs())
+}
+
+/// Analytic box of a full circle, centre ± (|r|, |r|). `None` when the loop is not one.
+fn full_circle_box(lp: &Loop2) -> Option<Aabb2> {
+    full_circle(lp).map(|(center, radius)| {
+        let r = Vec2::new(radius.abs(), radius.abs());
+        Aabb2 { min: center - r, max: center + r }
+    })
+}
+
 /// Nest the loops of every island into profiles: a loop inside a loop of another connected
 /// component (from any island) becomes a hole of the innermost one containing it.
 fn assemble(sk: &Sketch, islands: &[Arc<Island>]) -> Vec<Profile> {
@@ -2582,7 +2610,7 @@ fn assemble(sk: &Sketch, islands: &[Arc<Island>]) -> Vec<Profile> {
                 if i == j || ci == cj || aj <= ai || !boxes.get(j).is_some_and(|b| b.contains(probe)) || best.is_some_and(|(ba, _)| aj >= ba) {
                     continue;
                 }
-                if all.get(j).is_some_and(|(_, l)| l.poly.contains(probe)) {
+                if all.get(j).is_some_and(|(_, l)| l.poly.contains(probe) || full_circle_holds(&l.lp, probe)) {
                     best = Some((aj, j));
                 }
             }
@@ -2636,7 +2664,7 @@ fn assemble(sk: &Sketch, islands: &[Arc<Island>]) -> Vec<Profile> {
                 if boxes.get(j).is_none_or(|b| !(b.min.y..=b.max.y).contains(&probe.y)) {
                     continue;
                 }
-                if all.get(j).is_some_and(|(_, l)| l.poly.contains(probe)) {
+                if all.get(j).is_some_and(|(_, l)| l.poly.contains(probe) || full_circle_holds(&l.lp, probe)) {
                     if let Some(p) = parent_of.get_mut(i) {
                         *p = Some(j);
                     }
@@ -3310,7 +3338,10 @@ pub fn merge_regions(regions: &[Region2]) -> Vec<Region2> {
             .iter()
             .map(|r| {
                 let poly = r.outer.polyline(CONTAINS_TOL);
-                let bounds = poly.bounds();
+                let bounds = match full_circle_box(&r.outer) {
+                    Some(circle) => poly.bounds().union(&circle),
+                    None => poly.bounds(),
+                };
                 (poly, bounds)
             })
             .collect();
@@ -3322,7 +3353,7 @@ pub fn merge_regions(regions: &[Region2]) -> Vec<Region2> {
                 if !bounds.contains(probe) || best.is_some_and(|(ba, _)| !area.total_cmp(&ba).is_lt()) {
                     continue;
                 }
-                if poly.contains(probe) {
+                if poly.contains(probe) || out.get(idx).is_some_and(|r| full_circle_holds(&r.outer, probe)) {
                     best = Some((area, idx));
                 }
             }
@@ -3422,6 +3453,31 @@ mod tests {
         let alternates = vec![vec!["p1".to_string(), "p2".to_string()], Vec::new(), Vec::new(), Vec::new()];
         let with = IslandLoop::new(square, ids, 0, None, (1, 0, 0)).with_alternates(alternates);
         assert_eq!(with.weight(), plain.weight() + 2);
+    }
+
+    /// Two concentric circles whose gap is narrower than the 1e-3 mm chord sag nest as a ring (#1659).
+    #[test]
+    fn a_concentric_ring_narrower_than_a_chord_stays_a_hole() {
+        let pi = std::f64::consts::PI;
+        for w in [1e-2, 1e-3, 5e-4, 1e-4, 1e-5] {
+            let mut sk = Sketch::new();
+            let ro = 1.25;
+            let ri = ro - w;
+            sk.add_circle(Vec2::ZERO, ro, None, Some("outer")).unwrap();
+            sk.add_circle(Vec2::ZERO, ri, None, Some("inner")).unwrap();
+            let profiles = find_profiles(&sk);
+            let rings: Vec<_> = profiles.iter().filter(|p| p.region.holes.len() == 1).collect();
+            assert_eq!(rings.len(), 1, "w={w}");
+            let want = pi * (ro * ro - ri * ri);
+            let near = |got: f64| (got - want).abs() <= 1e-9 * want;
+            assert!(near(rings[0].area), "w={w}: area {} want {want}", rings[0].area);
+            // The inner circle is also its own disc. Merging that disc with the ring cancels
+            // the circle they share and fills the hole; the ring profile is what the cut keeps.
+            let merged = merge_regions(&[rings[0].region.clone()]);
+            assert_eq!(merged.len(), 1, "w={w}");
+            assert_eq!(merged[0].holes.len(), 1, "w={w}");
+            assert!(near(merged[0].area()), "w={w}: merged {} want {want}", merged[0].area());
+        }
     }
 
     /// A lobe is a stretch back to the node it left: it is left out of the loop, and a loop
