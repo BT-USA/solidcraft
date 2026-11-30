@@ -9226,6 +9226,12 @@ pub fn select_profiles(ss: &SolvedSketch, sel: &ProfileSel) -> Result<Vec<Region
     if out.is_empty() {
         return Err(DocError::Invalid("no profile selected".into()));
     }
+    if let Some(wall) = out.iter().find_map(solidcraft_sketch::too_thin_circle_wall) {
+        return Err(DocError::Invalid(format!(
+            "the profile in {} has a wall of {wall:.1e} mm between two circles, under the 2e-5 mm the solid kernel can hold: widen the gap or draw one circle",
+            ss.name
+        )));
+    }
     Ok(out)
 }
 

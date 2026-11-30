@@ -137,6 +137,18 @@ const SLIVER_WIDTH: f64 = 1.5e-3;
 /// for a few micrometres leaves such a lobe (#22630).
 const LOBE_WIDTH: f64 = 2e-5;
 
+/// Whether one of two whole circles lies inside the other with a wall of more than
+/// [`ON_CARRIER_TOL`] left between them at its thinnest: `r_out - (dist + r_in)`. Circles nearer
+/// than that are drawn as touching.
+fn whole_circle_inside(x: &Shape, y: &Shape) -> bool {
+    let (Shape::Round { c: c1, r: r1, .. }, Shape::Round { c: c2, r: r2, .. }) = (*x, *y) else { return false };
+    if !x.is_full() || !y.is_full() {
+        return false;
+    }
+    let (r_out, r_in) = (r1.max(r2), r1.min(r2));
+    r_out - (c1.dist(c2) + r_in) > ON_CARRIER_TOL
+}
+
 /// Do two circles lie within `tol` of each other all the way round?
 fn same_circle(c: Vec2, r: f64, c2: Vec2, r2: f64, tol: f64) -> bool {
     c.dist(c2) + (r - r2).abs() <= tol
@@ -1939,6 +1951,12 @@ fn island_loops(sk: &Sketch, curves: &[usize], max_edges: usize) -> Island {
                 };
                 let unsampled = |c: usize| tags.get(c).copied().flatten().is_none();
                 let touch = if unsampled(gj) { sampled(i, gy) } else { None }.or_else(|| if unsampled(gi) { sampled(j, gx) } else { None });
+                // A whole circle lying inside another with a wall left between them touches it
+                // nowhere: `intersections_within` clamps a wall under `tol` to a touch, which
+                // pinched the ring into one loop of both circles and lost its hole.
+                if whole_circle_inside(gx, gy) {
+                    continue;
+                }
                 let mut pts = intersections_within(gx, gy, tol);
                 if let Some(on) = touch {
                     pts.retain(|p| p.dist(on) <= tol * 100.0);
@@ -2566,11 +2584,30 @@ fn full_circle(lp: &Loop2) -> Option<(Vec2, f64)> {
 
 /// Whether `p` is strictly inside a full circle, by more than [`MERGE_TOL`]. The containment
 /// polyline sags inward by up to [`CONTAINS_TOL`] and its box is inset by that sag, so a
-/// concentric ring narrower than the sag was read as two discs. A gap thinner than the
-/// merge tolerance is the same circle drawn twice, one hole of whatever is around it (#10521),
-/// not a ring. Partial arcs and other curves stay on the polyline.
+/// concentric ring narrower than the sag was read as two discs. A point nearer the rim than
+/// [`MERGE_TOL`] is not held here, so a circle drawn again on top of itself is not nested in the
+/// first: the copies stay one hole of what is around them. A concentric gap thinner than
+/// [`MERGE_TOL`] therefore is not nested by this test either, and is cut as the ring it is
+/// (not as one hole). Partial arcs and other curves stay on the polyline.
 fn full_circle_holds(lp: &Loop2, p: Vec2) -> bool {
     full_circle(lp).is_some_and(|(center, radius)| p.is_finite() && p.dist(center) < radius.abs() - MERGE_TOL)
+}
+
+/// The thinnest wall of a region bounded by a whole circle with whole circles cut out of it,
+/// `r_out - (dist + r_in)` from the exact circles, when it is under the kernel's intersection
+/// tolerance ([`LOBE_WIDTH`], 2e-5 mm) and over the gap at which two circles are one drawn twice
+/// ([`ON_CARRIER_TOL`]). A wall within round-off of 2e-5 mm is wide enough. A solid cannot hold
+/// a wall that thin, so a profile with one is refused in words rather than built wrongly.
+/// `None` for any other region.
+pub fn too_thin_circle_wall(region: &Region2) -> Option<f64> {
+    let (c, r) = full_circle(&region.outer)?;
+    region
+        .holes
+        .iter()
+        .filter_map(full_circle)
+        .map(|(hc, hr)| r - (c.dist(hc) + hr))
+        .filter(|wall| *wall > ON_CARRIER_TOL && *wall < LOBE_WIDTH * (1.0 - 1e-6))
+        .reduce(f64::min)
 }
 
 /// Analytic box of a full circle, centre ± (|r|, |r|). `None` when the loop is not one.

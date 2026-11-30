@@ -2016,6 +2016,62 @@ fn a_concentric_ring_cut_box_w_1e_5() {
     check_box_or_refusal(1e-5);
 }
 
+/// An outer circle (centre 0, r 2) and an inner one of radius 2 - w centred at (off, 0), cut 5
+/// deep into a 20 x 20 x 10 block. The thinnest wall is r_out - (dist + r_in) = 2 - (off + 2 - w)
+/// = w - off. Closed form of the cut: V = 5 * pi * (4 - (2 - w)^2), e.g. w = 1e-3 removes
+/// 5 * pi * (4 - 3.996001) = 0.0628161451, and w = 1e-2 removes 5 * pi * (4 - 3.9601) = 0.6267477344.
+fn eccentric_ring_cut(w: f64, off: f64) -> Result<f64, String> {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"corner": [-10.0, -10.0, 0.0], "length": 20.0, "width": 20.0, "height": 10.0, "body_name": "Block"}));
+    let before = body(&mut s, "Block")["volume_mm3"].as_f64().unwrap();
+    run(&mut s, "sketch.create", json!({"name": "cs", "plane": {"face": [0.0, 0.0, 10.0]}, "project_edges": false}));
+    run(&mut s, "sketch.circle.center", json!({"center": [0.0, 0.0], "radius": 2.0}));
+    run(&mut s, "sketch.circle.center", json!({"center": [off, 0.0], "radius": 2.0 - w}));
+    run(&mut s, "sketch.finish", json!({}));
+    match s.execute("solid.extrude", &json!({"sketch": "cs", "operation": "cut", "direction": "negative", "distance": 5.0})) {
+        Ok(_) => Ok(before - body(&mut s, "Block")["volume_mm3"].as_f64().unwrap()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// At a wall of 1e-5 mm (under the kernel's 2e-5 mm intersection tolerance) the cut is refused in words; the disc
+/// (5 * pi * 4 = 62.83185307) is never the result.
+fn eccentric_refused(w: f64, off: f64) {
+    match eccentric_ring_cut(w, off) {
+        Ok(removed) => panic!("w={w} off={off}: built, removed {removed}, want a refusal"),
+        Err(e) => assert!(!e.trim().is_empty(), "w={w} off={off}: refusal has no words"),
+    }
+}
+
+/// A wall of 2e-5 mm builds: removed = 5 * pi * (4 - (2 - w)^2).
+fn eccentric_builds(w: f64, off: f64) {
+    let removed = eccentric_ring_cut(w, off).unwrap_or_else(|e| panic!("w={w} off={off}: refused: {e}"));
+    let want = 5.0 * PI * (4.0 - (2.0 - w).powi(2));
+    assert!(ring_matches(removed, want), "w={w} off={off}: removed {removed}, expected {want}");
+}
+
+// w - off = wall.
+#[test]
+fn an_eccentric_ring_cut_wall_1e_5_w_1e_3_is_refused() {
+    eccentric_refused(1e-3, 9.9e-4);
+}
+#[test]
+fn an_eccentric_ring_cut_wall_1e_5_w_1e_2_is_refused() {
+    eccentric_refused(1e-2, 9.99e-3);
+}
+#[test]
+fn an_eccentric_ring_cut_wall_1e_6_w_1e_3_is_refused() {
+    eccentric_refused(1e-3, 9.99e-4);
+}
+#[test]
+fn an_eccentric_ring_cut_wall_2e_5_w_1e_3_builds() {
+    eccentric_builds(1e-3, 9.8e-4);
+}
+#[test]
+fn an_eccentric_ring_cut_wall_2e_5_w_1e_2_builds() {
+    eccentric_builds(1e-2, 9.98e-3);
+}
+
 // `extend_to_face`: a To pick on an edge between faces.
 
 /// A sketch "P" on the plane z = `z` with one rectangle.
