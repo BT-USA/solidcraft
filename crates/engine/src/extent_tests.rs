@@ -1789,8 +1789,10 @@ fn a_pattern_of_a_cut_that_splits_its_to_face_ends_each_copy_on_it() {
     assert!((all - 4.0 * one).abs() < 1e-6, "four copies remove {all}, one cut {one}");
 }
 
-/// #1659: a cut of two concentric circles removes the ring between them. A thin gap is built as
-/// the solid disc instead. Distance at w = 1e-2 removes 0.130475403118.
+/// #1659: a cut of two concentric circles removes the ring between them. A gap of 5e-4 mm or
+/// less used to be built as the solid disc and accepted with no error. Distance at w = 1e-2
+/// removes 0.130475403118. A wall of 1e-5 mm is under the kernel's 2e-5 mm intersection
+/// tolerance, so that solid cannot be built: a refusal in words is the result, and the disc is not.
 fn ring_matches(removed: f64, want: f64) -> bool {
     (removed - want).abs() <= want.abs() * 1e-4 + 1e-9
 }
@@ -1853,10 +1855,32 @@ fn check_distance(w: f64) {
     expect_ring(removed_ball(&mut s, before), concentric_ring_distance_volume(w), &format!("distance w={w}"));
 }
 
+/// Same cut as [`check_distance`]. At the kernel limit the extrude may refuse in words. An Ok
+/// result must still be the ring, never the outer disc.
+fn check_distance_or_refusal(w: f64) {
+    let (mut s, before) = ball_with_concentric_ring(w);
+    let res = s.execute("solid.extrude", &json!({"sketch": "cs", "operation": "cut", "direction": "negative", "distance": 2.5}));
+    match res {
+        Ok(_) => expect_ring(removed_ball(&mut s, before), concentric_ring_distance_volume(w), &format!("distance w={w}")),
+        Err(e) => assert!(!e.to_string().trim().is_empty(), "distance w={w}: refusal has no words"),
+    }
+}
+
 fn check_to_offset(w: f64, d: f64) {
     let (mut s, before) = ball_with_concentric_ring(w);
     run(&mut s, "solid.extrude", json!({"sketch": "cs", "operation": "cut", "direction": "negative", "to": [2.5, 0.0, 0.0], "to_offset": d}));
     expect_ring(removed_ball(&mut s, before), concentric_ring_offset_volume(w, d), &format!("to d={d} w={w}"));
+}
+
+/// Same cut as [`check_to_offset`]. At the kernel limit the extrude may refuse in words.
+fn check_to_offset_or_refusal(w: f64, d: f64) {
+    let (mut s, before) = ball_with_concentric_ring(w);
+    let res =
+        s.execute("solid.extrude", &json!({"sketch": "cs", "operation": "cut", "direction": "negative", "to": [2.5, 0.0, 0.0], "to_offset": d}));
+    match res {
+        Ok(_) => expect_ring(removed_ball(&mut s, before), concentric_ring_offset_volume(w, d), &format!("to d={d} w={w}")),
+        Err(e) => assert!(!e.to_string().trim().is_empty(), "to d={d} w={w}: refusal has no words"),
+    }
 }
 
 /// The top face normal points +Z, out of the block. Direction negative cuts 5 into it.
@@ -1869,6 +1893,23 @@ fn check_box(w: f64) {
     run(&mut s, "solid.extrude", json!({"sketch": "cs", "operation": "cut", "direction": "negative", "distance": 5.0}));
     let removed = before - body(&mut s, "Block")["volume_mm3"].as_f64().unwrap();
     expect_ring(removed, concentric_ring_prism_volume(w, 5.0), &format!("box w={w}"));
+}
+
+/// Same cut as [`check_box`]. At the kernel limit the extrude may refuse in words.
+fn check_box_or_refusal(w: f64) {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"corner": [-10.0, -10.0, 0.0], "length": 20.0, "width": 20.0, "height": 10.0, "body_name": "Block"}));
+    let before = body(&mut s, "Block")["volume_mm3"].as_f64().unwrap();
+    run(&mut s, "sketch.create", json!({"name": "cs", "plane": {"face": [0.0, 0.0, 10.0]}, "project_edges": false}));
+    draw_concentric_ring(&mut s, w);
+    let res = s.execute("solid.extrude", &json!({"sketch": "cs", "operation": "cut", "direction": "negative", "distance": 5.0}));
+    match res {
+        Ok(_) => {
+            let removed = before - body(&mut s, "Block")["volume_mm3"].as_f64().unwrap();
+            expect_ring(removed, concentric_ring_prism_volume(w, 5.0), &format!("box w={w}"));
+        }
+        Err(e) => assert!(!e.to_string().trim().is_empty(), "box w={w}: refusal has no words"),
+    }
 }
 
 #[test]
@@ -1897,7 +1938,7 @@ fn a_concentric_ring_cut_distance_w_1e_4() {
 }
 #[test]
 fn a_concentric_ring_cut_distance_w_1e_5() {
-    check_distance(1e-5);
+    check_distance_or_refusal(1e-5);
 }
 
 #[test]
@@ -1926,7 +1967,7 @@ fn a_concentric_ring_cut_to_d_1e_3_w_1e_4() {
 }
 #[test]
 fn a_concentric_ring_cut_to_d_1e_3_w_1e_5() {
-    check_to_offset(1e-5, 1e-3);
+    check_to_offset_or_refusal(1e-5, 1e-3);
 }
 
 #[test]
@@ -1955,7 +1996,7 @@ fn a_concentric_ring_cut_to_d_0_5_w_1e_4() {
 }
 #[test]
 fn a_concentric_ring_cut_to_d_0_5_w_1e_5() {
-    check_to_offset(1e-5, 0.5);
+    check_to_offset_or_refusal(1e-5, 0.5);
 }
 
 #[test]
@@ -1972,5 +2013,5 @@ fn a_concentric_ring_cut_box_w_1e_4() {
 }
 #[test]
 fn a_concentric_ring_cut_box_w_1e_5() {
-    check_box(1e-5);
+    check_box_or_refusal(1e-5);
 }
