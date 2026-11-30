@@ -1788,3 +1788,189 @@ fn a_pattern_of_a_cut_that_splits_its_to_face_ends_each_copy_on_it() {
     assert!((one - 69.638637155).abs() < 1e-6, "one cut removes {one}");
     assert!((all - 4.0 * one).abs() < 1e-6, "four copies remove {all}, one cut {one}");
 }
+
+/// #1659: a cut of two concentric circles removes the ring between them. A thin gap is built as
+/// the solid disc instead. Distance at w = 1e-2 removes 0.130475403118.
+fn ring_matches(removed: f64, want: f64) -> bool {
+    (removed - want).abs() <= want.abs() * 1e-4 + 1e-9
+}
+
+fn expect_ring(removed: f64, want: f64, label: &str) {
+    assert!(ring_matches(removed, want), "{label}: removed {removed}, expected {want}");
+}
+
+/// Ring cut from the ball (R = 2.5) by a distance of 2.5 toward −X, ending at x = 0.5.
+/// V = π(Ro²−Ri²)(xo−x_end) + π[(R²−Ri²)(xi−xo) − (xi³−xo³)/3], Ro = 1.25, Ri = Ro−w.
+fn concentric_ring_distance_volume(w: f64) -> f64 {
+    let (r, ro, x_end) = (2.5, 1.25, 0.5);
+    let ri = ro - w;
+    let xo = (r * r - ro * ro).sqrt();
+    let xi = (r * r - ri * ri).sqrt();
+    PI * (ro * ro - ri * ri) * (xo - x_end) + PI * ((r * r - ri * ri) * (xi - xo) - (xi.powi(3) - xo.powi(3)) / 3.0)
+}
+
+/// +X half-ball of radius `r` inside a coaxial cylinder of radius `a` (`a` ≤ `r`).
+fn sphere_cap(r: f64, a: f64) -> f64 {
+    (2.0 * PI / 3.0) * (r.powi(3) - (r * r - a * a).powf(1.5))
+}
+
+/// Ring between the sphere and the sphere offset inward by `d`, inside the same annulus.
+fn concentric_ring_offset_volume(w: f64, d: f64) -> f64 {
+    let (r, ro) = (2.5, 1.25);
+    let ri = ro - w;
+    let band = |radius: f64| sphere_cap(radius, ro) - sphere_cap(radius, ri);
+    band(r) - band(r - d)
+}
+
+fn concentric_ring_prism_volume(w: f64, depth: f64) -> f64 {
+    let ro = 1.25;
+    let ri = ro - w;
+    PI * (ro * ro - ri * ri) * depth
+}
+
+fn draw_concentric_ring(s: &mut Session, w: f64) {
+    run(s, "sketch.circle.center", json!({"center": [0.0, 0.0], "radius": 1.25}));
+    run(s, "sketch.circle.center", json!({"center": [0.0, 0.0], "radius": 1.25 - w}));
+    run(s, "sketch.finish", json!({}));
+}
+
+fn ball_with_concentric_ring(w: f64) -> (Session, f64) {
+    let mut s = Session::default();
+    run(&mut s, "solid.sphere", json!({"center": [0.0, 0.0, 0.0], "radius": 2.5, "body_name": "Ball"}));
+    let before = body(&mut s, "Ball")["volume_mm3"].as_f64().unwrap();
+    run(&mut s, "sketch.create", json!({"name": "cs", "plane": {"origin": [3.0, 0.0, 0.0], "x_dir": [0.0, 0.0, -1.0], "y_dir": [0.0, 1.0, 0.0]}}));
+    draw_concentric_ring(&mut s, w);
+    (s, before)
+}
+
+fn removed_ball(s: &mut Session, before: f64) -> f64 {
+    before - body(s, "Ball")["volume_mm3"].as_f64().unwrap()
+}
+
+fn check_distance(w: f64) {
+    let (mut s, before) = ball_with_concentric_ring(w);
+    run(&mut s, "solid.extrude", json!({"sketch": "cs", "operation": "cut", "direction": "negative", "distance": 2.5}));
+    expect_ring(removed_ball(&mut s, before), concentric_ring_distance_volume(w), &format!("distance w={w}"));
+}
+
+fn check_to_offset(w: f64, d: f64) {
+    let (mut s, before) = ball_with_concentric_ring(w);
+    run(&mut s, "solid.extrude", json!({"sketch": "cs", "operation": "cut", "direction": "negative", "to": [2.5, 0.0, 0.0], "to_offset": d}));
+    expect_ring(removed_ball(&mut s, before), concentric_ring_offset_volume(w, d), &format!("to d={d} w={w}"));
+}
+
+/// The top face normal points +Z, out of the block. Direction negative cuts 5 into it.
+fn check_box(w: f64) {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"corner": [-10.0, -10.0, 0.0], "length": 20.0, "width": 20.0, "height": 10.0, "body_name": "Block"}));
+    let before = body(&mut s, "Block")["volume_mm3"].as_f64().unwrap();
+    run(&mut s, "sketch.create", json!({"name": "cs", "plane": {"face": [0.0, 0.0, 10.0]}, "project_edges": false}));
+    draw_concentric_ring(&mut s, w);
+    run(&mut s, "solid.extrude", json!({"sketch": "cs", "operation": "cut", "direction": "negative", "distance": 5.0}));
+    let removed = before - body(&mut s, "Block")["volume_mm3"].as_f64().unwrap();
+    expect_ring(removed, concentric_ring_prism_volume(w, 5.0), &format!("box w={w}"));
+}
+
+#[test]
+fn a_concentric_ring_cut_distance_w_1e_2() {
+    check_distance(1e-2);
+}
+#[test]
+fn a_concentric_ring_cut_distance_w_2e_3() {
+    check_distance(2e-3);
+}
+#[test]
+fn a_concentric_ring_cut_distance_w_1e_3() {
+    check_distance(1e-3);
+}
+#[test]
+fn a_concentric_ring_cut_distance_w_5e_4() {
+    check_distance(5e-4);
+}
+#[test]
+fn a_concentric_ring_cut_distance_w_2e_4() {
+    check_distance(2e-4);
+}
+#[test]
+fn a_concentric_ring_cut_distance_w_1e_4() {
+    check_distance(1e-4);
+}
+#[test]
+fn a_concentric_ring_cut_distance_w_1e_5() {
+    check_distance(1e-5);
+}
+
+#[test]
+fn a_concentric_ring_cut_to_d_1e_3_w_1e_2() {
+    check_to_offset(1e-2, 1e-3);
+}
+#[test]
+fn a_concentric_ring_cut_to_d_1e_3_w_2e_3() {
+    check_to_offset(2e-3, 1e-3);
+}
+#[test]
+fn a_concentric_ring_cut_to_d_1e_3_w_1e_3() {
+    check_to_offset(1e-3, 1e-3);
+}
+#[test]
+fn a_concentric_ring_cut_to_d_1e_3_w_5e_4() {
+    check_to_offset(5e-4, 1e-3);
+}
+#[test]
+fn a_concentric_ring_cut_to_d_1e_3_w_2e_4() {
+    check_to_offset(2e-4, 1e-3);
+}
+#[test]
+fn a_concentric_ring_cut_to_d_1e_3_w_1e_4() {
+    check_to_offset(1e-4, 1e-3);
+}
+#[test]
+fn a_concentric_ring_cut_to_d_1e_3_w_1e_5() {
+    check_to_offset(1e-5, 1e-3);
+}
+
+#[test]
+fn a_concentric_ring_cut_to_d_0_5_w_1e_2() {
+    check_to_offset(1e-2, 0.5);
+}
+#[test]
+fn a_concentric_ring_cut_to_d_0_5_w_2e_3() {
+    check_to_offset(2e-3, 0.5);
+}
+#[test]
+fn a_concentric_ring_cut_to_d_0_5_w_1e_3() {
+    check_to_offset(1e-3, 0.5);
+}
+#[test]
+fn a_concentric_ring_cut_to_d_0_5_w_5e_4() {
+    check_to_offset(5e-4, 0.5);
+}
+#[test]
+fn a_concentric_ring_cut_to_d_0_5_w_2e_4() {
+    check_to_offset(2e-4, 0.5);
+}
+#[test]
+fn a_concentric_ring_cut_to_d_0_5_w_1e_4() {
+    check_to_offset(1e-4, 0.5);
+}
+#[test]
+fn a_concentric_ring_cut_to_d_0_5_w_1e_5() {
+    check_to_offset(1e-5, 0.5);
+}
+
+#[test]
+fn a_concentric_ring_cut_box_w_1e_3() {
+    check_box(1e-3);
+}
+#[test]
+fn a_concentric_ring_cut_box_w_5e_4() {
+    check_box(5e-4);
+}
+#[test]
+fn a_concentric_ring_cut_box_w_1e_4() {
+    check_box(1e-4);
+}
+#[test]
+fn a_concentric_ring_cut_box_w_1e_5() {
+    check_box(1e-5);
+}
