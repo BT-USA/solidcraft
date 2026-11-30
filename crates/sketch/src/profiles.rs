@@ -2566,7 +2566,7 @@ fn full_circle(lp: &Loop2) -> Option<(Vec2, f64)> {
 
 /// Whether `p` is strictly inside a full circle, by more than [`MERGE_TOL`]. The containment
 /// polyline sags inward by up to [`CONTAINS_TOL`] and its box is inset by that sag, so a
-/// concentric ring narrower than the sag was read as two discs (#1659). A gap thinner than the
+/// concentric ring narrower than the sag was read as two discs. A gap thinner than the
 /// merge tolerance is the same circle drawn twice, one hole of whatever is around it (#10521),
 /// not a ring. Partial arcs and other curves stay on the polyline.
 fn full_circle_holds(lp: &Loop2, p: Vec2) -> bool {
@@ -3456,7 +3456,7 @@ mod tests {
         assert_eq!(with.weight(), plain.weight() + 2);
     }
 
-    /// Two concentric circles whose gap is narrower than the 1e-3 mm chord sag nest as a ring (#1659).
+    /// Two concentric circles whose gap is narrower than the 1e-3 mm chord sag nest as a ring.
     #[test]
     fn a_concentric_ring_narrower_than_a_chord_stays_a_hole() {
         let pi = std::f64::consts::PI;
