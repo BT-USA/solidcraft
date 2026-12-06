@@ -1533,4 +1533,51 @@ mod tests {
         let sum = tau / 2.0 + (tau / 2.0 - 1e-8);
         assert_eq!(joined_sweep(tau / 2.0, tau / 2.0 - 1e-8), Some(sum));
     }
+
+    /// A sweep that is already one full turn, or a hair past one, does not take another arc.
+    /// The window that snaps a sum *onto* a full turn must not swallow a further sweep (#534).
+    #[test]
+    fn full_circle_continuation_past_a_full_turn_is_none() {
+        let tau = std::f64::consts::TAU;
+        assert_eq!(
+            [joined_sweep(tau, 5e-10), joined_sweep(tau, 1e-9), joined_sweep(-tau, -1e-9), joined_sweep(tau + 5e-10, 5e-10)],
+            [None, None, None, None]
+        );
+    }
+
+    /// A full turn does not swallow further arcs of the same circle, and same-sign sweeps near
+    /// 1e-162 still continue: their product underflows to 0, but neither sweep is zero (#534).
+    #[test]
+    fn full_circle_continuation_swallow_and_underflow() {
+        let tau = std::f64::consts::TAU;
+        let c = Vec2::new(0.0, 0.0);
+        let mut path = vec![Seg2::Arc { center: c, radius: 5.0, start: 0.0, sweep: tau }];
+        for _ in 0..1000 {
+            joined(&mut path, Seg2::Arc { center: c, radius: 5.0, start: 0.0, sweep: 1e-9 });
+        }
+        assert_eq!(
+            (path.len() > 1, continues((c, 5.0, 0.0, 1e-162), (c, 5.0, 1e-162, 1e-162)), joined_sweep(1e-162, 1e-162).is_some()),
+            (true, true, true)
+        );
+    }
+
+    /// A full circle, a hair of that circle, and a line leaving the hair still prepare. Swallowing
+    /// the hair into the full turn leaves the line off the stroke's end (#534).
+    #[test]
+    fn full_circle_continuation_scene_prepares() {
+        use solidcraft_geom::paper::{Group, Item, ObjectKind, Scene};
+
+        let tau = std::f64::consts::TAU;
+        let center = Vec2::new(2500.0, 2500.0);
+        let hair = Seg2::Arc { center, radius: 100.0, start: 0.0, sweep: 1e-9 };
+        let mut path = Vec::new();
+        joined(&mut path, Seg2::Arc { center, radius: 100.0, start: 0.0, sweep: tau });
+        joined(&mut path, hair);
+        joined(&mut path, Seg2::Line { a: hair.end(), b: hair.end() + Vec2::new(0.0, 10.0) });
+        let scene = Scene::new(
+            Vec2::new(5000.0, 5000.0),
+            vec![Group { object: 1, kind: ObjectKind::View, items: vec![Item::Stroke { path, closed: false, width_mm: 0.5, pattern: None }] }],
+        );
+        assert!(scene.prepare().is_ok());
+    }
 }
