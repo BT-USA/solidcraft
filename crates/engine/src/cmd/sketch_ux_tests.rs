@@ -865,13 +865,12 @@ fn assert_polygon_geometry(s: &Session, support: &str, sides: usize, rotation: f
         })
         .collect();
     assert_eq!(lines.len(), sides);
-    let near = |a: solidcore_record::Vec2, b| a.dist(b) < 1e-9;
     for i in 0..sides {
         let a = corners[i];
         let b = corners[(i + 1) % sides];
         let j = lines
             .iter()
-            .position(|&(p, q)| (near(a, p) && near(b, q)) || (near(a, q) && near(b, p)))
+            .position(|&(p, q)| (a.dist(p) < 1e-9 && b.dist(q) < 1e-9) || (a.dist(q) < 1e-9 && b.dist(p) < 1e-9))
             .unwrap_or_else(|| panic!("missing side {a:?} to {b:?}; remaining {lines:?}"));
         lines.swap_remove(j);
     }
