@@ -1896,24 +1896,32 @@ fn a_face_box_holds_an_arc_and_its_return_inside_one_sample_step() {
     for piece in &pieces[1..] {
         homogeneous.extend_from_slice(&piece[1..]);
     }
-    let mut knots = vec![0.0; 4];
-    for k in 1..=4 {
-        knots.extend([f64::from(k) / 256.0; 3]);
-    }
-    knots.extend([1.0; 4]);
-    let edge = Curve::RationalSpline { knots, homogeneous };
+    // All inside one sample step, and with a sample landing on the far upright between them.
+    let edge = |scale: f64| {
+        let mut knots = vec![0.0; 4];
+        for k in 1..=4 {
+            knots.extend([f64::from(k) / scale; 3]);
+        }
+        knots.extend([1.0; 4]);
+        Curve::RationalSpline {
+            knots,
+            homogeneous: homogeneous.clone(),
+        }
+    };
     let start = det::atan2(-72.0, -21.0) + TAU;
     let sweep = 2.0 * det::atan2(72.0, -21.0);
-    let [u, v] = form::extent(&cylinder, &[vec![(&edge, [0.0, 1.0], true)]], 1e-9)
-        .unwrap()
-        .expect("an extent");
-    assert!(
-        (u[0] - start).abs() < 1e-8 && (u[1] - start - sweep).abs() < 1e-8,
-        "{u:?}, from {start} round {sweep}"
-    );
-    assert!(v[0].abs() < 1e-8 && (v[1] - 1.0).abs() < 1e-8, "{v:?}");
+    for scale in [256.0, 80.0] {
+        let [u, v] = form::extent(&cylinder, &[vec![(&edge(scale), [0.0, 1.0], true)]], 1e-9)
+            .unwrap()
+            .expect("an extent");
+        assert!(
+            (u[0] - start).abs() < 1e-8 && (u[1] - start - sweep).abs() < 1e-8,
+            "{scale}: {u:?}, from {start} round {sweep}"
+        );
+        assert!(v[0].abs() < 1e-8 && (v[1] - 1.0).abs() < 1e-8, "{v:?}");
+    }
 
-    let CurveEval::Spline(spline) = CurveEval::new(&edge).unwrap() else {
+    let CurveEval::Spline(spline) = CurveEval::new(&edge(256.0)).unwrap() else {
         panic!("a spline");
     };
     let form = SurfaceEval::new(&cylinder).unwrap();

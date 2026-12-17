@@ -1139,7 +1139,12 @@ fn extent_raw(
                 }
                 points = points.max(needed as usize);
             }
-            let mut samples: Vec<(f64, [f64; 2], [bool; 2], usize)> = Vec::new();
+            // (not upstream) A spline an analytic form can bound ([`box_bound`]).
+            let exact = match &curve {
+                CurveEval::Spline(s) if box_bound::bounds(&eval, s) => Some(s),
+                _ => None,
+            };
+            let mut ts: Vec<f64> = Vec::with_capacity(points + 1);
             for k in 0..=points {
                 let f = k as f64 / points as f64;
                 let t = if *forward {
@@ -1147,6 +1152,20 @@ fn extent_raw(
                 } else {
                     t1 * (1.0 - f) + t0 * f
                 };
+                // Where it turns too far between two samples, the walk stops in between too:
+                // otherwise the next point is placed a turn off.
+                if let (Some(spline), Some(&last)) = (exact, ts.last()) {
+                    let mut inner =
+                        box_bound::breaks(&eval, spline, [f64::min(last, t), f64::max(last, t)]);
+                    if t < last {
+                        inner.reverse();
+                    }
+                    ts.extend(inner);
+                }
+                ts.push(t);
+            }
+            let mut samples: Vec<(f64, [f64; 2], [bool; 2], usize)> = Vec::new();
+            for t in ts {
                 // Past a pole the point before it says nothing of where the loop goes on (it is
                 // across the axis), and a nearest-point search started there settles on the
                 // pole itself, the nearest point on that side: a meridian back out of the pole,
@@ -1252,10 +1271,6 @@ fn extent_raw(
             // analytic form its pieces' bounds say how far it goes ([`box_bound`]); on a spline
             // or revolution each knot span is looked at too. What is outside the edge's box so
             // far widens it.
-            let exact = match &curve {
-                CurveEval::Spline(s) if box_bound::bounds(&eval, s) => Some(s),
-                _ => None,
-            };
             if let Some(spline) = exact {
                 let mut ordered = samples.clone();
                 ordered.sort_by(|a, b| a.0.total_cmp(&b.0));

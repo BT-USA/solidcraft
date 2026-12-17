@@ -13,7 +13,7 @@
 use super::spline::EvalCurve;
 use super::surface::{Axes, SurfaceEval};
 use crate::math::det;
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 
 /// The most bounded pieces one edge has halved.
 pub(super) const MAX_PIECES: usize = 1 << 12;
@@ -148,6 +148,69 @@ fn halve(
         stack.push(half(first));
     }
     near
+}
+
+/// The parameters inside `(a, b)` (ascending) a walk along the curve has to stop at so that no
+/// step turns half way round a periodic direction, where a point no longer says which way it
+/// came: none where the knot spans' bounds add to less, else every knot, and halves of the
+/// spans that have no bound.
+pub(super) fn breaks(form: &SurfaceEval, curve: &EvalCurve, [a, b]: [f64; 2]) -> Vec<f64> {
+    let Some(axes) = frame(form) else {
+        return Vec::new();
+    };
+    let piece = |from, to| {
+        let (ctrl, err) = local(axes, &curve.bezier(from, to)?);
+        Some(Piece {
+            ctrl,
+            err,
+            near: 0.0,
+            depth: 0,
+        })
+    };
+    // A sphere's latitude cannot turn that far.
+    let round: &[usize] = match form {
+        SurfaceEval::Torus { .. } => &[0, 1],
+        _ => &[0],
+    };
+    let knots = curve.knots();
+    let mut cuts = vec![a];
+    let inner = knots.partition_point(|k| *k <= a);
+    for &k in knots.iter().skip(inner).take_while(|k| **k < b) {
+        if cuts.last().is_some_and(|last| k > *last) {
+            cuts.push(k);
+        }
+    }
+    cuts.push(b);
+    let spans = || cuts.iter().copied().zip(cuts.iter().copied().skip(1));
+    let small = round.iter().all(|&d| {
+        let turned = spans().try_fold(0.0, |sum, (from, to)| {
+            let r = range(form, d, &piece(from, to)?)?;
+            Some(sum + (r.hi - r.lo))
+        });
+        turned.is_some_and(|t| t < PI)
+    });
+    if small {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (from, to) in spans() {
+        let mut unbounded = 4 * MAX_DEPTH;
+        let mut stack = vec![(from, to, 0)];
+        while let Some((from, to, depth)) = stack.pop() {
+            let whole = piece(from, to);
+            let bounded =
+                whole.is_some_and(|p| round.iter().all(|&d| range(form, d, &p).is_some()));
+            let middle = 0.5 * (from + to);
+            if !bounded && unbounded > 0 && depth < MAX_DEPTH && from < middle && middle < to {
+                unbounded -= 1;
+                stack.push((middle, to, depth + 1));
+                stack.push((from, middle, depth + 1));
+            } else if to < b {
+                out.push(to);
+            }
+        }
+    }
+    out
 }
 
 /// World Bézier controls, with their rounding bounds, in the frame; the coordinates' rounding.
