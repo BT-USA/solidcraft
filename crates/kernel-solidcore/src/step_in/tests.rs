@@ -12813,12 +12813,19 @@ fn benchmark_structure_read() {
 /// length in the second file, differs. Both read closed, mesh, and measure the exact frustum,
 /// pi h (R^2 + R r + r^2) / 3. The uneven one's cone pcurve lay 0.0587 mm off its edge: its mesh
 /// was refused and its mass properties failed (status 1022).
+///
+/// The third file cuts the cone side by a spline that wanders sideways just under the top rim and
+/// whose two last control points coincide, so it stands still at that end. Each face's box round
+/// the axis stepped over the sideways turn, crowded into a few short knot spans, and the trace
+/// refused the end's still tangent: either one left a fit through 101 points, 0.014 mm off the
+/// edge.
 #[test]
 fn a_cone_rim_that_is_a_corner_only_spline_reads_whatever_its_knot_gaps() {
     let exact = std::f64::consts::PI * 2.0 * (25.0 + 15.0 + 9.0) / 3.0;
     let files = [
         ("even knots", include_str!("../../../../tests/step-regressions/cone_rim_corner_spline_even_knots.step")),
         ("uneven knots", include_str!("../../../../tests/step-regressions/cone_rim_corner_spline_uneven_knots.step")),
+        ("run-out", include_str!("../../../../tests/step-regressions/cone_side_run_out_corner_spline.step")),
     ];
     let mut wrong = Vec::new();
     for (name, text) in files {
@@ -12837,6 +12844,10 @@ fn a_cone_rim_that_is_a_corner_only_spline_reads_whatever_its_knot_gaps() {
         }
         if let Err(e) = body.body.mesh(&crate::MeshTolerance::chord(1e-3)) {
             wrong.push(format!("{name}: mesh: {e:?}"));
+        }
+        // the export's own mesh path, at about the chord a fine export asks of this body
+        if let Err(e) = body.body.export_mesh(&crate::MeshSpec::chord(7e-4)) {
+            wrong.push(format!("{name}: export mesh: {e:?}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

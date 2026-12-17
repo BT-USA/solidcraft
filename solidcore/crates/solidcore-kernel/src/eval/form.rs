@@ -864,6 +864,28 @@ const PROBE_HALVINGS: usize = 30;
 /// measured).
 const MAX_EXTENT_POINTS: usize = 1 << 14;
 
+/// Each knot span of `knots` within `(lo, hi)`, at its start and three points inside it,
+/// ascending; at most [`MAX_EXTENT_POINTS`] points, fewer to a span on a curve of very many.
+fn span_points(knots: &[f64], lo: f64, hi: f64) -> Vec<f64> {
+    let spans = knots
+        .windows(2)
+        .filter(|w| matches!(w, [a, b] if a < b))
+        .count();
+    let each = (MAX_EXTENT_POINTS / spans.max(1)).min(4);
+    let mut out = Vec::new();
+    for w in knots.windows(2) {
+        let &[a, b] = w else { continue };
+        if a < b {
+            out.extend(
+                (0..each)
+                    .map(|k| a + (b - a) * k as f64 / each as f64)
+                    .filter(|u| *u > lo && *u < hi),
+            );
+        }
+    }
+    out
+}
+
 /// The largest value of `f` on `[a, b]`, where it rises to one peak and falls (golden section, to
 /// rounding; the ends count).
 fn golden_max(f: &dyn Fn(f64) -> f64, a: f64, b: f64) -> f64 {
@@ -1221,6 +1243,66 @@ fn extent_raw(
                             |t: f64| at(t, Some(q)).map_or(f64::NEG_INFINITY, |p| sign * ix(&p, d));
                         let x = sign * golden_max(&f, a.min(b), a.max(b));
                         bounds.push((passed, d, x));
+                    }
+                }
+            }
+            // (not upstream) The samples are even in the parameter: a spline with knots crowded
+            // into a short stretch turns between two of them with neither showing it. So each
+            // knot span is looked at too, and a point outside the edge's box so far widens it.
+            let knots: &[f64] = match c {
+                Curve::Spline { knots, .. } | Curve::RationalSpline { knots, .. } => knots,
+                _ => &[],
+            };
+            let fine = span_points(knots, lowest, highest);
+            if !fine.is_empty() {
+                let mut ordered = samples.clone();
+                ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for (a, b) in ordered.iter().zip(ordered.iter().skip(1)) {
+                    let from = fine.partition_point(|u| *u <= a.0);
+                    let to = fine.partition_point(|u| *u < b.0);
+                    let Some(inside @ [_, ..]) = fine.get(from..to) else {
+                        continue;
+                    };
+                    // A pole between them: the angle it collapses is no function of the point.
+                    if a.3 != b.3 {
+                        continue;
+                    }
+                    let mut near = a.1;
+                    let found: Vec<[f64; 2]> = inside
+                        .iter()
+                        .map(|u| {
+                            near = at(*u, Some(near)).unwrap_or(near);
+                            near
+                        })
+                        .collect();
+                    for d in 0..2 {
+                        if ix(&a.2, d) || ix(&b.2, d) {
+                            continue;
+                        }
+                        for sign in [1.0, -1.0] {
+                            let top = bounds
+                                .iter()
+                                .skip(starts.last().copied().unwrap_or(0))
+                                .filter(|x| x.0 == a.3 && x.1 == d)
+                                .fold(f64::NEG_INFINITY, |m, x| m.max(sign * x.2));
+                            let Some((i, q)) = found
+                                .iter()
+                                .enumerate()
+                                .max_by(|x, y| (sign * ix(x.1, d)).total_cmp(&(sign * ix(y.1, d))))
+                            else {
+                                continue;
+                            };
+                            if !(top.is_finite() && sign * ix(q, d) > top + SLACK) {
+                                continue;
+                            }
+                            let lo = i.checked_sub(1).and_then(|i| inside.get(i));
+                            let hi = inside.get(i + 1);
+                            let f = |t: f64| {
+                                at(t, Some(*q)).map_or(f64::NEG_INFINITY, |p| sign * ix(&p, d))
+                            };
+                            let x = golden_max(&f, *lo.unwrap_or(&a.0), *hi.unwrap_or(&b.0));
+                            bounds.push((a.3, d, sign * x));
+                        }
                     }
                 }
             }

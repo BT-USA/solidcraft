@@ -88,7 +88,7 @@ use crate::geom::tol::scaled_zero2;
 use crate::geom::vector2d::{Point2, Vec2};
 use crate::geom::vector3d::{Point3, Vec3};
 use crate::kernel::Kernel;
-use crate::math::{max2, max3, rad_to_deg, EFF_ZERO, EFF_ZERO_SQ, PI};
+use crate::math::{max2, max3, rad_to_deg, EFF_ZERO, EFF_ZERO_SQ, EFF_ZERO_SQRT, PI};
 use crate::nurbs::b_spline_curve::p1::{BSplineCurveForm, CanonicalData, KnotType};
 use crate::nurbs::b_spline_curve::BSplineCurve;
 use crate::nurbs::b_spline_surface::SurfParamType;
@@ -880,8 +880,13 @@ impl DropPt {
         self.good_drop = Some(good_drop);
 
         // can't drop zero length Crv1stDeriv vectors when m_bDegenCurve is FALSE
+        // (not upstream: a curve may stand still at a point and still be going somewhere, as a
+        // B-spline whose two end control points coincide does at that end: its derivative
+        // there is rounding noise or nothing, with no direction to refuse or to compare, and
+        // its second derivative is not nothing. With neither it is refused as before)
         let crv_speed = self.crv_pd[1].length();
-        if crv_speed < EFF_ZERO && self.degen_curve == Some(false) {
+        let stands_still = crv_speed <= EFF_ZERO_SQRT && self.crv_pd[2].length() > EFF_ZERO_SQRT;
+        if crv_speed < EFF_ZERO && !stands_still && self.degen_curve == Some(false) {
             // inform the public (when the drop was good) either way it is SM_ERR
             self.good_drop = Some(false);
             return Err(SolidError::intersect(
@@ -891,7 +896,7 @@ impl DropPt {
         }
 
         // when m_bDegenCurve != TRUE
-        if self.degen_curve != Some(true) {
+        if self.degen_curve != Some(true) && !stands_still {
             // can't drop Crv1stDeriv vectors parallel to m_SrfNormal (degenerate case)
             // (no angle: a zero tangent or normal, which upstream reads as 0 degrees; the
             // angle's error stays the cause, rule 6)
@@ -986,6 +991,12 @@ impl DropPt {
                 };
 
                 // now project the UV vector to 3d through the surface
+                self.pd_3d[1] = srf_du * self.uv_pd[1].x + srf_dv * self.uv_pd[1].y;
+            } else if stands_still {
+                // no tangent either way: they agree (the span's accuracy test still holds
+                // the traced curve to the edge)
+                self.srf_to_crv_ang_deg = 0.0;
+                self.srf_to_crv_speed_ratio = 1.0;
                 self.pd_3d[1] = srf_du * self.uv_pd[1].x + srf_dv * self.uv_pd[1].y;
             }
 
