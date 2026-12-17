@@ -881,11 +881,17 @@ impl DropPt {
 
         // can't drop zero length Crv1stDeriv vectors when m_bDegenCurve is FALSE
         // (not upstream: a curve may stand still at a point and still be going somewhere, as a
-        // B-spline whose two end control points coincide does at that end: its derivative
-        // there is rounding noise or nothing, with no direction to refuse or to compare, and
-        // its second derivative is not nothing. With neither it is refused as before)
+        // B-spline whose two end control points coincide does at that end: it has no first
+        // derivative there, only rounding, and leaves along its second. With neither it is
+        // refused as before. The first derivative leads the second over a length of about
+        // |d1|^2 / |d2|: where that is under the rounding of the point itself it says nothing
+        // of where the curve goes. A slower one that leads further is the tangent. The length
+        // does not change with how fast the parameter runs)
         let crv_speed = self.crv_pd[1].length();
-        let stands_still = crv_speed <= EFF_ZERO_SQRT && self.crv_pd[2].length() > EFF_ZERO_SQRT;
+        let bend = self.crv_pd[2].length();
+        let rounding = f64::EPSILON * self.crv_pd[0].length().max(1.0);
+        let stands_still =
+            bend > EFF_ZERO_SQRT && self.crv_pd[1].length_squared() <= bend * rounding;
         if crv_speed < EFF_ZERO && !stands_still && self.degen_curve == Some(false) {
             // inform the public (when the drop was good) either way it is SM_ERR
             self.good_drop = Some(false);
@@ -896,12 +902,22 @@ impl DropPt {
         }
 
         // when m_bDegenCurve != TRUE
-        if self.degen_curve != Some(true) && !stands_still {
+        if self.degen_curve != Some(true) {
             // can't drop Crv1stDeriv vectors parallel to m_SrfNormal (degenerate case)
             // (no angle: a zero tangent or normal, which upstream reads as 0 degrees; the
             // angle's error stays the cause, rule 6)
-            let stop = match self.srf_normal.angle_between(self.crv_pd[1]) {
+            // (a still point's second derivative says the line it leaves on, not which way)
+            let [_, first, second] = self.crv_pd;
+            let leaving = if stands_still { second } else { first };
+            let stop = match self.srf_normal.angle_between(leaving) {
                 Ok(rad) => Some(rad_to_deg(rad))
+                    .map(|degrees| {
+                        if stands_still {
+                            degrees.min(180.0 - degrees)
+                        } else {
+                            degrees
+                        }
+                    })
                     .filter(|degrees| *degrees < 3.0)
                     .map(|degrees| {
                         Failure::new(OP_SET, IntersectFailure::TangentAlongNormal { degrees })
@@ -1991,22 +2007,34 @@ mod tests {
         let k = Kernel::default();
         let s = plane();
         let d = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0);
-        let mut p = DropPt::new(0.0, Some(false));
-        p.uv_pd = [Point2::new(0.5, 0.5), Vec2::new(0.0, 0.0)];
-        p.crv_pd = [
-            Vec3::new(0.5, 0.5, 0.0),
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(0.0, 0.0, 0.0),
-        ];
-        let mut off = DropOffset::new(1.0, SS_NONE);
-        assert!(p
-            .set_properties(&k, &s, &mut off, SS_NONE, 1e-6, &d, true)
-            .is_err());
-        assert_eq!(p.good_drop, Some(false));
+        let good = |d1: Vec3, d2: Vec3| {
+            let mut p = DropPt::new(0.0, Some(false));
+            p.uv_pd = [Point2::new(0.5, 0.5), Vec2::new(0.0, 0.0)];
+            p.crv_pd = [Vec3::new(0.5, 0.5, 0.0), d1, d2];
+            let mut off = DropOffset::new(1.0, SS_NONE);
+            let ok = p
+                .set_properties(&k, &s, &mut off, SS_NONE, 1e-6, &d, true)
+                .is_ok();
+            assert_eq!(p.good_drop, Some(ok));
+            ok
+        };
+        let up = |z: f64| Vec3::new(0.0, 0.0, z);
+        let along = |x: f64| Vec3::new(x, 0.0, 0.0);
+        assert!(!good(up(1.0), up(0.0)));
+        // A slow first derivative is still the tangent, at either speed of parameter: the
+        // second derivative in the plane does not stand in for it (s = t/4 scales the first
+        // by 4 and the second by 16).
+        assert!(!good(up(5e-7), along(1.0)));
+        assert!(!good(up(2e-6), along(16.0)));
+        // With none, the curve leaves along its second derivative.
+        assert!(good(up(0.0), along(1.0)));
+        assert!(!good(up(0.0), up(1.0)));
+        assert!(!good(up(0.0), up(-1.0)));
+        // Rounding in a first derivative that should be nothing, beside a large second one
+        // (a still end on a very short knot span), is not a tangent.
+        assert!(good(up(4e-12), along(2.7e7)));
     }
 
-    /// A zero tangent with the curve's degeneracy unknown has no angle to the normal: the
-    /// stop is a degenerate tangent (`SM_ERR`) that keeps the angle's error as its cause.
     #[test]
     fn set_properties_zero_tangent_keeps_the_angle_error() {
         let k = Kernel::default();

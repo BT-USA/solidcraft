@@ -1,0 +1,308 @@
+//! How far a spline edge reaches in a parameter of an analytic surface, by the bounds of its
+//! Bézier pieces and not by points on it (not upstream). A face's box built from samples steps
+//! over a swing crowded into a knot span short against the edge.
+//!
+//! In the surface's frame a piece's height is bounded by its control points, its angle round the
+//! axis by theirs (they lie in one half plane, so the angles of their hull are between theirs),
+//! and its distance from the axis by the Bernstein coefficients of the squared distance over the
+//! squared weight, which are exact on an arc about the axis. A piece whose bound reaches past
+//! what is already in the box is halved until it does not, so the answer is the edge's own
+//! extreme to rounding. Where the work runs out, what is left is taken at its bound, which holds
+//! the edge.
+
+use super::spline::EvalCurve;
+use super::surface::{Axes, SurfaceEval};
+use crate::math::det;
+use std::f64::consts::TAU;
+
+/// The most pieces one edge has halved.
+pub(super) const MAX_PIECES: usize = 1 << 12;
+
+/// The most halvings of one piece.
+const MAX_DEPTH: u32 = 48;
+
+/// Homogeneous Bézier controls in the surface's frame.
+type Controls = Vec<[f64; 4]>;
+
+struct Piece {
+    ctrl: Controls,
+    /// The bound of each coordinate's rounding, mm.
+    err: f64,
+    /// The parameter near this piece's start, which settles an angle's turn.
+    near: f64,
+    depth: u32,
+}
+
+/// A parameter over one piece: its bounds, its values at the ends and their rounding.
+struct Range {
+    lo: f64,
+    hi: f64,
+    first: f64,
+    last: f64,
+    slack: f64,
+}
+
+/// The frame of a form this can bound.
+fn frame(form: &SurfaceEval) -> Option<&Axes> {
+    match form {
+        SurfaceEval::Cylinder { axes, .. }
+        | SurfaceEval::Cone { axes, .. }
+        | SurfaceEval::Sphere { axes, .. }
+        | SurfaceEval::Torus { axes, .. } => Some(axes),
+        SurfaceEval::Eval(..) => None,
+    }
+}
+
+/// Whether [`reach`] answers for this surface and curve: an analytic form, and weights whose
+/// signs make the hull hold the curve.
+pub(super) fn bounds(form: &SurfaceEval, curve: &EvalCurve) -> bool {
+    frame(form).is_some() && curve.ctrl().iter().all(|c| c[3] > 0.0)
+}
+
+/// The farthest `sign` times parameter `d` goes over `curve` on `[a, b]`, as the parameter, when
+/// that is past `top` (also `sign` times it) by more than `slack`; `near` is the parameter at
+/// `a`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn reach(
+    form: &SurfaceEval,
+    curve: &EvalCurve,
+    [a, b]: [f64; 2],
+    near: f64,
+    d: usize,
+    sign: f64,
+    top: f64,
+    slack: f64,
+    left: &mut usize,
+) -> Option<f64> {
+    let axes = frame(form)?;
+    let knots = curve.knots();
+    let mut best = top;
+    let mut start = a;
+    let mut near = near;
+    let mut next = knots.partition_point(|k| *k <= a);
+    while start < b {
+        let end = knots.get(next).map_or(b, |k| k.min(b));
+        next += 1;
+        if end <= start {
+            continue;
+        }
+        if let Some((ctrl, err)) = curve.bezier(start, end).map(|c| local(axes, &c)) {
+            let piece = Piece {
+                ctrl,
+                err,
+                near,
+                depth: 0,
+            };
+            near = halve(form, piece, d, sign, slack, &mut best, left);
+        }
+        start = end;
+    }
+    (best > top + slack).then_some(sign * best)
+}
+
+/// Raises `best` to the farthest the piece goes, and returns the parameter at its end.
+fn halve(
+    form: &SurfaceEval,
+    whole: Piece,
+    d: usize,
+    sign: f64,
+    slack: f64,
+    best: &mut f64,
+    left: &mut usize,
+) -> f64 {
+    let mut end = whole.near;
+    if let Some(r) = range(form, d, &whole) {
+        end = r.last;
+    }
+    let mut stack = vec![whole];
+    while let Some(piece) = stack.pop() {
+        let found = range(form, d, &piece);
+        let mut near = piece.near;
+        if let Some(r) = &found {
+            *best = best.max(sign * r.first).max(sign * r.last);
+            let upper = (sign * r.lo).max(sign * r.hi);
+            if upper <= *best + slack + r.slack {
+                continue;
+            }
+            if *left == 0 || piece.depth >= MAX_DEPTH {
+                *best = best.max(upper);
+                continue;
+            }
+            near = r.first;
+        } else if *left == 0 || piece.depth >= MAX_DEPTH {
+            continue;
+        }
+        *left = left.saturating_sub(1);
+        let (first, second) = split(&piece.ctrl);
+        let half = |ctrl, near| Piece {
+            ctrl,
+            err: piece.err,
+            near,
+            depth: piece.depth + 1,
+        };
+        let first = half(first, near);
+        let middle = range(form, d, &first).map_or(near, |r| r.last);
+        stack.push(half(second, middle));
+        stack.push(first);
+    }
+    end
+}
+
+/// World Bézier controls, with their rounding bounds, in the frame; the coordinates' rounding.
+fn local(axes: &Axes, pieces: &[([f64; 4], [f64; 4])]) -> (Controls, f64) {
+    let o = axes.o;
+    let far = o.x.abs().max(o.y.abs()).max(o.z.abs());
+    let mut err = 0.0_f64;
+    let ctrl = pieces
+        .iter()
+        .map(|([x, y, z, w], [ex, ey, ez, ew])| {
+            let size = (x.abs().max(y.abs()).max(z.abs()) / w) + far;
+            err = err.max((ex.max(*ey).max(*ez) + ew * size) / w + 8.0 * f64::EPSILON * size);
+            let q = [x - w * o.x, y - w * o.y, z - w * o.z];
+            let along = |v: crate::math::Vec3| q[0] * v.x + q[1] * v.y + q[2] * v.z;
+            [along(axes.x), along(axes.y), along(axes.z), *w]
+        })
+        .collect();
+    (ctrl, err)
+}
+
+/// The two halves of a Bézier piece.
+fn split(ctrl: &[[f64; 4]]) -> (Controls, Controls) {
+    let mut row = ctrl.to_vec();
+    let (mut first, mut second) = (Vec::new(), Vec::new());
+    while let (Some(a), Some(b)) = (row.first(), row.last()) {
+        first.push(*a);
+        second.push(*b);
+        row = row
+            .windows(2)
+            .filter_map(|w| match w {
+                [[a, b, c, e], [f, g, h, i]] => {
+                    Some([0.5 * (a + f), 0.5 * (b + g), 0.5 * (c + h), 0.5 * (e + i)])
+                }
+                _ => None,
+            })
+            .collect();
+    }
+    second.reverse();
+    (first, second)
+}
+
+/// The least and most of the squared distance from the axis over the piece.
+fn radius_squared(ctrl: &[[f64; 4]]) -> (f64, f64) {
+    let n = ctrl.len().saturating_sub(1);
+    let choose = |n: usize, k: usize| (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64);
+    let row: Vec<f64> = (0..=n).map(|i| choose(n, i)).collect();
+    let (mut lo, mut hi) = (f64::INFINITY, 0.0_f64);
+    for k in 0..=2 * n {
+        // The common divisor C(2n, k) cancels in the quotient.
+        let (mut top, mut under) = (0.0, 0.0);
+        for i in k.saturating_sub(n)..=k.min(n) {
+            let (Some(p), Some(q), Some(a), Some(b)) =
+                (ctrl.get(i), ctrl.get(k - i), row.get(i), row.get(k - i))
+            else {
+                continue;
+            };
+            top += a * b * (p[0] * q[0] + p[1] * q[1]);
+            under += a * b * p[3] * q[3];
+        }
+        let r = top / under;
+        (lo, hi) = (lo.min(r), hi.max(r));
+    }
+    (lo.max(0.0), hi)
+}
+
+/// The angles of the points `hull` and of `ends`, all within a quarter turn of the hull's mean
+/// direction, the turn taken so that the first end is next to `near`; `None` when the points are
+/// not in one half plane (the angle then has no bound).
+fn angles(hull: &[[f64; 2]], ends: [[f64; 2]; 2], near: f64) -> Option<(f64, f64, f64, f64)> {
+    let (x, y) = hull
+        .iter()
+        .fold((0.0, 0.0), |(x, y), p| (x + p[0], y + p[1]));
+    let off = |p: &[f64; 2]| {
+        let dot = x * p[0] + y * p[1];
+        (dot > 0.0).then(|| det::atan2(x * p[1] - y * p[0], dot))
+    };
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in hull {
+        let a = off(p)?;
+        (lo, hi) = (lo.min(a), hi.max(a));
+    }
+    let (first, last) = (off(&ends[0])?, off(&ends[1])?);
+    let base = det::atan2(y, x);
+    let centre = base + ((near - first - base) / TAU).round() * TAU;
+    Some((centre + lo, centre + hi, centre + first, centre + last))
+}
+
+fn range(form: &SurfaceEval, d: usize, piece: &Piece) -> Option<Range> {
+    let points: Vec<[f64; 3]> = piece
+        .ctrl
+        .iter()
+        .map(|[x, y, z, w]| [x / w, y / w, z / w])
+        .collect();
+    let (p, q) = (*points.first()?, *points.last()?);
+    let (mut z_lo, mut z_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for r in &points {
+        (z_lo, z_hi) = (z_lo.min(r[2]), z_hi.max(r[2]));
+    }
+    let (s_lo, s_hi) = radius_squared(&piece.ctrl);
+    let (rho_lo, rho_hi) = (s_lo.sqrt(), s_hi.sqrt());
+    let (rho_p, rho_q) = (det::hypot(p[0], p[1]), det::hypot(q[0], q[1]));
+    // An angle's rounding is the coordinates' over the distance it turns at.
+    let turn = |r: f64| (piece.err / r).min(1e-9);
+    let span = |(lo, hi, first, last): (f64, f64, f64, f64), slack: f64| Range {
+        lo,
+        hi,
+        first,
+        last,
+        slack,
+    };
+    if d == 0 {
+        let hull: Vec<[f64; 2]> = points.iter().map(|r| [r[0], r[1]]).collect();
+        let a = angles(&hull, [[p[0], p[1]], [q[0], q[1]]], piece.near)?;
+        return Some(span(a, turn(rho_lo)));
+    }
+    match form {
+        SurfaceEval::Cylinder { .. } => Some(span((z_lo, z_hi, p[2], q[2]), piece.err)),
+        SurfaceEval::Cone {
+            radius_at_origin,
+            slope,
+            ..
+        } => {
+            let v =
+                |rho: f64, z: f64| ((rho - radius_at_origin) * slope + z) / (1.0 + slope * slope);
+            let (inner, outer) = if *slope < 0.0 {
+                (rho_hi, rho_lo)
+            } else {
+                (rho_lo, rho_hi)
+            };
+            let ends = (v(rho_p, p[2]), v(rho_q, q[2]));
+            Some(span(
+                (v(inner, z_lo), v(outer, z_hi), ends.0, ends.1),
+                piece.err,
+            ))
+        }
+        SurfaceEval::Sphere { radius, .. } => {
+            let hull = [
+                [rho_lo, z_lo],
+                [rho_hi, z_lo],
+                [rho_lo, z_hi],
+                [rho_hi, z_hi],
+            ];
+            let a = angles(&hull, [[rho_p, p[2]], [rho_q, q[2]]], 0.0)?;
+            Some(span(a, turn(radius.abs())))
+        }
+        SurfaceEval::Torus {
+            major, minor, tube, ..
+        } => {
+            let (inner, outer) = (rho_lo - major, rho_hi - major);
+            let hull = [[inner, z_lo], [outer, z_lo], [inner, z_hi], [outer, z_hi]];
+            let ends = [[rho_p - major, p[2]], [rho_q - major, q[2]]];
+            let (lo, hi, first, last) = angles(&hull, ends, piece.near + tube)?;
+            Some(span(
+                (lo - tube, hi - tube, first - tube, last - tube),
+                turn(minor.abs()),
+            ))
+        }
+        SurfaceEval::Eval(..) => None,
+    }
+}

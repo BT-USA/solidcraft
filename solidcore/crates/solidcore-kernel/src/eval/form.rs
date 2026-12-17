@@ -31,6 +31,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)] // NaN-refusing tests
 #![allow(clippy::type_complexity)] // knots with weighted arc points
 
+use super::box_bound;
 use super::geometry::{Curve, Frame, Surface};
 use super::vec::VecExt;
 use super::{CurveEval, EvalError, SurfaceEval};
@@ -1247,9 +1248,47 @@ fn extent_raw(
                 }
             }
             // (not upstream) The samples are even in the parameter: a spline with knots crowded
-            // into a short stretch turns between two of them with neither showing it. So each
-            // knot span is looked at too, and a point outside the edge's box so far widens it.
+            // into a short stretch turns between two of them with neither showing it. On an
+            // analytic form its pieces' bounds say how far it goes ([`box_bound`]); on a spline
+            // or revolution each knot span is looked at too. What is outside the edge's box so
+            // far widens it.
+            let exact = match &curve {
+                CurveEval::Spline(s) if box_bound::bounds(&eval, s) => Some(s),
+                _ => None,
+            };
+            if let Some(spline) = exact {
+                let mut ordered = samples.clone();
+                ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut left = box_bound::MAX_PIECES;
+                for (a, b) in ordered.iter().zip(ordered.iter().skip(1)) {
+                    for d in 0..2 {
+                        // A pole between them: the angle it collapses is no function of the
+                        // point.
+                        if a.3 != b.3 || ix(&a.2, d) || ix(&b.2, d) {
+                            continue;
+                        }
+                        for sign in [1.0, -1.0] {
+                            let top = bounds
+                                .iter()
+                                .skip(starts.last().copied().unwrap_or(0))
+                                .filter(|x| x.0 == a.3 && x.1 == d)
+                                .fold(f64::NEG_INFINITY, |m, x| m.max(sign * x.2));
+                            if !top.is_finite() {
+                                continue;
+                            }
+                            let ends = [a.0, b.0];
+                            let near = ix(&a.1, d);
+                            if let Some(x) = box_bound::reach(
+                                &eval, spline, ends, near, d, sign, top, SLACK, &mut left,
+                            ) {
+                                bounds.push((a.3, d, x));
+                            }
+                        }
+                    }
+                }
+            }
             let knots: &[f64] = match c {
+                _ if exact.is_some() => &[],
                 Curve::Spline { knots, .. } | Curve::RationalSpline { knots, .. } => knots,
                 _ => &[],
             };

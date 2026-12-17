@@ -1803,6 +1803,61 @@ fn a_face_box_reaches_its_boundary_extremes() {
     );
 }
 
+/// A knot span short against the edge, with every even sample of the edge and every quarter of
+/// the span at or below height 0, still has its peak in the face's box: on the unit cylinder the
+/// homogeneous cubic (1 - t², 2t, z, 1 + t²), triple knots at 1/128 and 1/64, z's Bézier
+/// controls between them [0, 1/4, -3/4, 0] and zero elsewhere. z(s) = 3s(1-s)(1-4s)/4 on the
+/// span, so at s = 1/8 (t = 9/1024) the height is 43008/1048657.
+#[test]
+fn a_face_box_reaches_a_peak_inside_a_short_knot_span() {
+    let cylinder = Surface::Cylinder {
+        frame: Frame {
+            origin: [0.; 3],
+            x_axis: [1., 0., 0.],
+            y_axis: [0., 1., 0.],
+        },
+        radius: 1.0,
+    };
+    let (a, b) = (1.0 / 128.0, 1.0 / 64.0);
+    // The cubic Bézier controls of c0 + c1 t + c2 t² on [p, q], by its blossom.
+    let piece = |p: f64, q: f64, [c0, c1, c2]: [f64; 3]| {
+        [[p, p, p], [p, p, q], [p, q, q], [q, q, q]]
+            .map(|[u, v, w]| c0 + c1 * (u + v + w) / 3.0 + c2 * (u * v + u * w + v * w) / 3.0)
+    };
+    let z = [0.0, 0.25, -0.75, 0.0];
+    let mut homogeneous: Vec<[f64; 4]> = Vec::new();
+    for (i, (p, q)) in [(0.0, a), (a, b), (b, 1.0)].into_iter().enumerate() {
+        let (x, y, w) = (
+            piece(p, q, [1.0, 0.0, -1.0]),
+            piece(p, q, [0.0, 2.0, 0.0]),
+            piece(p, q, [1.0, 0.0, 1.0]),
+        );
+        for k in usize::from(i > 0)..4 {
+            let height = if i == 1 { z[k] } else { 0.0 };
+            homogeneous.push([x[k], y[k], height, w[k]]);
+        }
+    }
+    let knots = vec![0., 0., 0., 0., a, a, a, b, b, b, 1., 1., 1., 1.];
+    let edge = Curve::RationalSpline { knots, homogeneous };
+    let [_, v] = form::extent(&cylinder, &[vec![(&edge, [0.0, 1.0], true)]], 1e-9)
+        .unwrap()
+        .expect("an extent");
+    let eval = CurveEval::new(&edge).unwrap();
+    let (mut low, mut high) = (0.0_f64, 0.0_f64);
+    for k in 0..=100_000 {
+        let h = eval
+            .point(a + (b - a) * f64::from(k) / 100_000.0)
+            .unwrap()
+            .z;
+        (low, high) = (low.min(h), high.max(h));
+    }
+    assert!(high >= 43008.0 / 1_048_657.0, "{high}");
+    assert!(
+        v[0] <= low && v[0] > low - 1e-8 && v[1] >= high && v[1] < high + 1e-8,
+        "box {v:?}, edge [{low}, {high}]"
+    );
+}
+
 /// A loop that goes round a cylinder once and backs up a little (along a notch: a slot wall, the
 /// curve where two drill points meet) has a box a little wider than a turn, but it does not wind:
 /// its face is one turn wide, like any other band. A loop that goes back more than a turn (a

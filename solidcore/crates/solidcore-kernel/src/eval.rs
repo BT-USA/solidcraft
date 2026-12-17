@@ -17,6 +17,7 @@
 
 pub mod agreement;
 mod boundary_reparam;
+mod box_bound;
 pub mod check;
 pub mod collapse;
 pub mod constraint;
