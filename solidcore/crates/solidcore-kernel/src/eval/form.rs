@@ -1144,7 +1144,7 @@ fn extent_raw(
                 CurveEval::Spline(s) if box_bound::bounds(&eval, s) => Some(s),
                 _ => None,
             };
-            let mut ts: Vec<f64> = Vec::with_capacity(points + 1);
+            let mut samples: Vec<(f64, [f64; 2], [bool; 2], usize)> = Vec::new();
             for k in 0..=points {
                 let f = k as f64 / points as f64;
                 let t = if *forward {
@@ -1152,20 +1152,14 @@ fn extent_raw(
                 } else {
                     t1 * (1.0 - f) + t0 * f
                 };
-                // Where it turns too far between two samples, the walk stops in between too:
-                // otherwise the next point is placed a turn off.
-                if let (Some(spline), Some(&last)) = (exact, ts.last()) {
-                    let mut inner =
-                        box_bound::breaks(&eval, spline, [f64::min(last, t), f64::max(last, t)]);
-                    if t < last {
-                        inner.reverse();
+                // Where the spline turns too far between two samples, the nearest turn to
+                // the last one is not this one's: it is followed along the curve.
+                let near = match (exact, samples.last(), prev) {
+                    (Some(spline), Some(last), Some(p)) => {
+                        Some(box_bound::carry(&eval, spline, [last.0, t], p))
                     }
-                    ts.extend(inner);
-                }
-                ts.push(t);
-            }
-            let mut samples: Vec<(f64, [f64; 2], [bool; 2], usize)> = Vec::new();
-            for t in ts {
+                    _ => prev,
+                };
                 // Past a pole the point before it says nothing of where the loop goes on (it is
                 // across the axis), and a nearest-point search started there settles on the
                 // pole itself, the nearest point on that side: a meridian back out of the pole,
@@ -1186,7 +1180,7 @@ fn extent_raw(
                     }
                     q
                 } else {
-                    at(t, prev)?
+                    at(t, near)?
                 };
                 // At a pole the collapsed parameter is anything: it bounds nothing.
                 let pole = match eval.pole_within(q, reach) {
@@ -1229,7 +1223,7 @@ fn extent_raw(
             // A sample is a point of the boundary, not its extreme: each sample higher (or lower)
             // than its neighbours brackets an extreme of the edge, which is found there.
             for k in 0..samples.len() {
-                let Some(&(_, q, pole, passed)) = samples.get(k) else {
+                let Some(&(here, q, pole, passed)) = samples.get(k) else {
                     continue;
                 };
                 let (Some(a), Some(b)) = (
@@ -1259,8 +1253,12 @@ fn extent_raw(
                         if !(higher(before) && higher(after) && (above(before) || above(after))) {
                             continue;
                         }
-                        let f =
-                            |t: f64| at(t, Some(q)).map_or(f64::NEG_INFINITY, |p| sign * ix(&p, d));
+                        // The point's turn is followed from the sample, as the walk does.
+                        let f = |t: f64| {
+                            let near = exact
+                                .map_or(q, |spline| box_bound::carry(&eval, spline, [here, t], q));
+                            at(t, Some(near)).map_or(f64::NEG_INFINITY, |p| sign * ix(&p, d))
+                        };
                         let x = sign * golden_max(&f, a.min(b), a.max(b));
                         bounds.push((passed, d, x));
                     }
@@ -1275,6 +1273,17 @@ fn extent_raw(
                 let mut ordered = samples.clone();
                 ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let mut left = box_bound::MAX_PIECES;
+                // How far the box goes so far (times the sign), per passes, parameter and sign:
+                // kept as it grows, not read through again for every step of the walk.
+                let from = starts.last().copied().unwrap_or(0);
+                let mut tops = vec![[[f64::NEG_INFINITY; 2]; 2]; crossings + 1];
+                for &(passed, d, x) in bounds.iter().skip(from) {
+                    if let Some(row) = tops.get_mut(passed).and_then(|p| p.get_mut(d)) {
+                        let [most, least] = row;
+                        *most = most.max(x);
+                        *least = least.max(-x);
+                    }
+                }
                 for (a, b) in ordered.iter().zip(ordered.iter().skip(1)) {
                     for d in 0..2 {
                         // A pole between them: the angle it collapses is no function of the
@@ -1282,20 +1291,19 @@ fn extent_raw(
                         if a.3 != b.3 || ix(&a.2, d) || ix(&b.2, d) {
                             continue;
                         }
-                        for sign in [1.0, -1.0] {
-                            let top = bounds
-                                .iter()
-                                .skip(starts.last().copied().unwrap_or(0))
-                                .filter(|x| x.0 == a.3 && x.1 == d)
-                                .fold(f64::NEG_INFINITY, |m, x| m.max(sign * x.2));
+                        let Some(row) = tops.get_mut(a.3).and_then(|p| p.get_mut(d)) else {
+                            continue;
+                        };
+                        for (sign, top) in [1.0, -1.0].into_iter().zip(row) {
                             if !top.is_finite() {
                                 continue;
                             }
                             let ends = [a.0, b.0];
                             let near = ix(&a.1, d);
                             if let Some(x) = box_bound::reach(
-                                &eval, spline, ends, near, d, sign, top, SLACK, &mut left,
+                                &eval, spline, ends, near, d, sign, *top, SLACK, &mut left,
                             ) {
+                                *top = sign * x;
                                 bounds.push((a.3, d, x));
                             }
                         }

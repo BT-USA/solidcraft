@@ -1897,10 +1897,10 @@ fn a_face_box_holds_an_arc_and_its_return_inside_one_sample_step() {
         homogeneous.extend_from_slice(&piece[1..]);
     }
     // All inside one sample step, and with a sample landing on the far upright between them.
-    let edge = |scale: f64| {
+    let edge = |at: [f64; 4]| {
         let mut knots = vec![0.0; 4];
-        for k in 1..=4 {
-            knots.extend([f64::from(k) / scale; 3]);
+        for k in at {
+            knots.extend([k; 3]);
         }
         knots.extend([1.0; 4]);
         Curve::RationalSpline {
@@ -1910,18 +1910,25 @@ fn a_face_box_holds_an_arc_and_its_return_inside_one_sample_step() {
     };
     let start = det::atan2(-72.0, -21.0) + TAU;
     let sweep = 2.0 * det::atan2(72.0, -21.0);
-    for scale in [256.0, 80.0] {
-        let [u, v] = form::extent(&cylinder, &[vec![(&edge(scale), [0.0, 1.0], true)]], 1e-9)
+    let even = |scale: f64| [1.0, 2.0, 3.0, 4.0].map(|k| k / scale);
+    // The arc and its return each on a span with no float inside it.
+    let (a, b): (f64, f64) = (1.0 / 256.0, 3.0 / 256.0);
+    let adjacent = [a, a.next_up(), b, b.next_up()];
+    for (at, forward) in [even(256.0), even(80.0), adjacent]
+        .into_iter()
+        .flat_map(|at| [(at, true), (at, false)])
+    {
+        let [u, v] = form::extent(&cylinder, &[vec![(&edge(at), [0.0, 1.0], forward)]], 1e-9)
             .unwrap()
             .expect("an extent");
         assert!(
             (u[0] - start).abs() < 1e-8 && (u[1] - start - sweep).abs() < 1e-8,
-            "{scale}: {u:?}, from {start} round {sweep}"
+            "{at:?} {forward}: {u:?}, from {start} round {sweep}"
         );
         assert!(v[0].abs() < 1e-8 && (v[1] - 1.0).abs() < 1e-8, "{v:?}");
     }
 
-    let CurveEval::Spline(spline) = CurveEval::new(&edge(256.0)).unwrap() else {
+    let CurveEval::Spline(spline) = CurveEval::new(&edge(even(256.0))).unwrap() else {
         panic!("a spline");
     };
     let form = SurfaceEval::new(&cylinder).unwrap();
@@ -1940,6 +1947,105 @@ fn a_face_box_holds_an_arc_and_its_return_inside_one_sample_step() {
     .expect("past the start");
     // Taken at its bound: no less than the arc's end.
     assert!(far >= start + sweep - 1e-8 && far < start + TAU, "{far}");
+}
+
+/// The same out-and-back patch swept through every whole angle up to 359 degrees, its knots
+/// spread even, uneven, inside one sample step, on neighbouring floats, both ways along the
+/// edge: the box is the patch's angle each time. Each arc is one cubic up to 230 degrees and two
+/// past it (past 240 one cubic has a weight under zero).
+#[test]
+fn a_face_box_is_the_patch_angle_at_any_knot_spacing() {
+    let cylinder = Surface::Cylinder {
+        frame: Frame {
+            origin: [0.; 3],
+            x_axis: [1., 0., 0.],
+            y_axis: [0., 1., 0.],
+        },
+        radius: 1.0,
+    };
+    // Homogeneous cubic controls of the unit circle from angle `from` through `turn`.
+    let arc = |from: f64, turn: f64, z: f64| {
+        let t = det::tan(turn / 4.0);
+        let [first, middle, last] = [
+            [1.0 - t * t, -2.0 * t, 1.0 + t * t],
+            [1.0 + t * t, 0.0, 1.0 - t * t],
+            [1.0 - t * t, 2.0 * t, 1.0 + t * t],
+        ];
+        let third = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|i| (a[i] + 2.0 * b[i]) / 3.0)
+        };
+        let half = from + turn / 2.0;
+        let (s, c) = (det::sin(half), det::cos(half));
+        [first, third(first, middle), third(last, middle), last]
+            .map(|[x, y, w]| [c * x - s * y, s * x + c * y, z * w, w])
+    };
+    let upright = |[x, y, _, w]: [f64; 4], a: f64, b: f64| {
+        std::array::from_fn::<_, 4, _>(|k| [x, y, (a + (b - a) * k as f64 / 3.0) * w, w])
+    };
+    let run = |mut k: f64| {
+        std::array::from_fn::<f64, 6, _>(|_| {
+            let at = k;
+            k = k.next_up();
+            at
+        })
+    };
+    let even = |n: f64| [1.0, 2.0, 3.0, 4.0, 5.0, 6.0].map(|k| k / n);
+    let spacings: [[f64; 6]; 8] = [
+        even(7.0),
+        even(33.0),
+        even(80.0),
+        even(256.0),
+        [0.001, 0.0011, 0.5, 0.501, 0.998, 0.999],
+        run(1.0 / 256.0),
+        run(0.5),
+        run(1.0 / 32.0),
+    ];
+    for degrees in 1..360_u32 {
+        let turn = f64::from(degrees).to_radians();
+        let from = turn * 0.37;
+        let parts: u32 = if degrees <= 230 { 1 } else { 2 };
+        let step = turn / f64::from(parts);
+        let along = |z: f64| {
+            (0..parts)
+                .map(|k| arc(from + f64::from(k) * step, step, z))
+                .collect::<Vec<_>>()
+        };
+        let start = arc(from, step, 0.0)[0];
+        let far = along(0.0).last().unwrap()[3];
+        let mut pieces = vec![upright(start, 0.5, 0.0)];
+        pieces.extend(along(0.0));
+        pieces.push(upright(far, 0.0, 1.0));
+        pieces.extend(along(1.0).into_iter().rev().map(|mut p| {
+            p.reverse();
+            p
+        }));
+        pieces.push(upright(start, 1.0, 0.5));
+        let mut homogeneous = pieces[0].to_vec();
+        for piece in &pieces[1..] {
+            homogeneous.extend_from_slice(&piece[1..]);
+        }
+        for (n, spacing) in spacings.iter().enumerate() {
+            let mut knots = vec![0.0; 4];
+            for k in &spacing[..pieces.len() - 1] {
+                knots.extend([*k; 3]);
+            }
+            knots.extend([1.0; 4]);
+            let edge = Curve::RationalSpline {
+                knots,
+                homogeneous: homogeneous.clone(),
+            };
+            let forward = (n + degrees as usize) % 2 == 0;
+            let [u, v] = form::extent(&cylinder, &[vec![(&edge, [0.0, 1.0], forward)]], 1e-9)
+                .unwrap()
+                .expect("an extent");
+            let off = (u[0] - from).rem_euclid(TAU);
+            assert!(
+                (u[1] - u[0] - turn).abs() < 1e-8 && off.min(TAU - off) < 1e-8,
+                "{degrees} degrees, spacing {n}, {forward}: {u:?}"
+            );
+            assert!(v[0].abs() < 1e-8 && (v[1] - 1.0).abs() < 1e-8, "{v:?}");
+        }
+    }
 }
 
 /// A loop that goes round a cylinder once and backs up a little (along a notch: a slot wall, the

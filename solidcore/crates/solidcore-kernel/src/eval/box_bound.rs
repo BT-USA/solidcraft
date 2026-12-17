@@ -150,67 +150,84 @@ fn halve(
     near
 }
 
-/// The parameters inside `(a, b)` (ascending) a walk along the curve has to stop at so that no
-/// step turns half way round a periodic direction, where a point no longer says which way it
-/// came: none where the knot spans' bounds add to less, else every knot, and halves of the
-/// spans that have no bound.
-pub(super) fn breaks(form: &SurfaceEval, curve: &EvalCurve, [a, b]: [f64; 2]) -> Vec<f64> {
+/// The parameter near the curve's point at `to`, given the one near its point at `from`
+/// (either way along the curve): `near` itself where the knot spans between turn less than half
+/// way round a periodic direction, so the nearest turn is the right one, else followed through
+/// the spans' controls, halved until each has a bound. Halving the controls and not the
+/// parameter: a span may hold a whole arc and no float inside it.
+pub(super) fn carry(
+    form: &SurfaceEval,
+    curve: &EvalCurve,
+    [from, to]: [f64; 2],
+    mut near: [f64; 2],
+) -> [f64; 2] {
     let Some(axes) = frame(form) else {
-        return Vec::new();
-    };
-    let piece = |from, to| {
-        let (ctrl, err) = local(axes, &curve.bezier(from, to)?);
-        Some(Piece {
-            ctrl,
-            err,
-            near: 0.0,
-            depth: 0,
-        })
+        return near;
     };
     // A sphere's latitude cannot turn that far.
     let round: &[usize] = match form {
         SurfaceEval::Torus { .. } => &[0, 1],
         _ => &[0],
     };
+    let (a, b) = (from.min(to), from.max(to));
     let knots = curve.knots();
-    let mut cuts = vec![a];
     let inner = knots.partition_point(|k| *k <= a);
-    for &k in knots.iter().skip(inner).take_while(|k| **k < b) {
-        if cuts.last().is_some_and(|last| k > *last) {
-            cuts.push(k);
+    let mut start = a;
+    let mut spans = Vec::new();
+    for end in knots
+        .iter()
+        .skip(inner)
+        .copied()
+        .take_while(|k| *k < b)
+        .chain([b])
+    {
+        if end > start {
+            if let Some(c) = curve.bezier(start, end) {
+                spans.push(local(axes, &c));
+            }
+            start = end;
         }
     }
-    cuts.push(b);
-    let spans = || cuts.iter().copied().zip(cuts.iter().copied().skip(1));
-    let small = round.iter().all(|&d| {
-        let turned = spans().try_fold(0.0, |sum, (from, to)| {
-            let r = range(form, d, &piece(from, to)?)?;
+    if to < from {
+        spans.reverse();
+        for (ctrl, _) in &mut spans {
+            ctrl.reverse();
+        }
+    }
+    let piece = |ctrl: &Controls, err, near, depth| Piece {
+        ctrl: ctrl.clone(),
+        err,
+        near,
+        depth,
+    };
+    for &d in round {
+        let turned = spans.iter().try_fold(0.0, |sum, (ctrl, err)| {
+            let r = range(form, d, &piece(ctrl, *err, 0.0, 0))?;
             Some(sum + (r.hi - r.lo))
         });
-        turned.is_some_and(|t| t < PI)
-    });
-    if small {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for (from, to) in spans() {
-        let mut unbounded = 4 * MAX_DEPTH;
-        let mut stack = vec![(from, to, 0)];
-        while let Some((from, to, depth)) = stack.pop() {
-            let whole = piece(from, to);
-            let bounded =
-                whole.is_some_and(|p| round.iter().all(|&d| range(form, d, &p).is_some()));
-            let middle = 0.5 * (from + to);
-            if !bounded && unbounded > 0 && depth < MAX_DEPTH && from < middle && middle < to {
-                unbounded -= 1;
-                stack.push((middle, to, depth + 1));
-                stack.push((from, middle, depth + 1));
-            } else if to < b {
-                out.push(to);
+        if turned.is_some_and(|t| t < PI) {
+            continue;
+        }
+        let Some(at) = near.get_mut(d) else {
+            continue;
+        };
+        for (ctrl, err) in &spans {
+            let mut unbounded = 4 * MAX_DEPTH;
+            let mut stack = vec![piece(ctrl, *err, *at, 0)];
+            while let Some(mut p) = stack.pop() {
+                p.near = *at;
+                if let Some(r) = range(form, d, &p) {
+                    *at = r.last;
+                } else if unbounded > 0 && p.depth < MAX_DEPTH {
+                    unbounded -= 1;
+                    let (first, second) = split(&p.ctrl);
+                    stack.push(piece(&second, p.err, *at, p.depth + 1));
+                    stack.push(piece(&first, p.err, *at, p.depth + 1));
+                }
             }
         }
     }
-    out
+    near
 }
 
 /// World Bézier controls, with their rounding bounds, in the frame; the coordinates' rounding.
