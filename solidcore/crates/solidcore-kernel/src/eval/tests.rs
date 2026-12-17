@@ -3,6 +3,7 @@
 
 #![allow(clippy::cast_lossless)] // small integer sample counts
 
+use super::box_bound;
 use super::spline::orders;
 use super::vec::VecExt;
 use super::*;
@@ -1856,6 +1857,81 @@ fn a_face_box_reaches_a_peak_inside_a_short_knot_span() {
         v[0] <= low && v[0] > low - 1e-8 && v[1] >= high && v[1] < high + 1e-8,
         "box {v:?}, edge [{low}, {high}]"
     );
+}
+
+/// An arc and its return inside one sample step, each more than half a turn (so neither the arc
+/// nor its knot span has a bound until halved): on the unit cylinder, down to height 0, round
+/// 212.52 degrees from (-21, -72)/75 through angle 0, up to height 1, back round, and down. The
+/// box is that one turn's part, not a turn either side of it, and holds the arc with no halving
+/// budget left too.
+#[test]
+fn a_face_box_holds_an_arc_and_its_return_inside_one_sample_step() {
+    let cylinder = Surface::Cylinder {
+        frame: Frame {
+            origin: [0.; 3],
+            x_axis: [1., 0., 0.],
+            y_axis: [0., 1., 0.],
+        },
+        radius: 1.0,
+    };
+    let arc = [
+        [-21.0, -72.0, 75.0],
+        [43.0, -24.0, 11.0],
+        [43.0, 24.0, 11.0],
+        [-21.0, 72.0, 75.0],
+    ];
+    let [from, to] = [arc[0], arc[3]];
+    let upright = |[x, y, w]: [f64; 3], a: f64, b: f64| {
+        std::array::from_fn::<_, 4, _>(|k| [x, y, (a + (b - a) * k as f64 / 3.0) * w, w])
+    };
+    let level = |p: [[f64; 3]; 4], z: f64| p.map(|[x, y, w]| [x, y, z * w, w]);
+    let pieces = [
+        upright(from, 0.5, 0.0),
+        level(arc, 0.0),
+        upright(to, 0.0, 1.0),
+        level([arc[3], arc[2], arc[1], arc[0]], 1.0),
+        upright(from, 1.0, 0.5),
+    ];
+    let mut homogeneous = pieces[0].to_vec();
+    for piece in &pieces[1..] {
+        homogeneous.extend_from_slice(&piece[1..]);
+    }
+    let mut knots = vec![0.0; 4];
+    for k in 1..=4 {
+        knots.extend([f64::from(k) / 256.0; 3]);
+    }
+    knots.extend([1.0; 4]);
+    let edge = Curve::RationalSpline { knots, homogeneous };
+    let start = det::atan2(-72.0, -21.0) + TAU;
+    let sweep = 2.0 * det::atan2(72.0, -21.0);
+    let [u, v] = form::extent(&cylinder, &[vec![(&edge, [0.0, 1.0], true)]], 1e-9)
+        .unwrap()
+        .expect("an extent");
+    assert!(
+        (u[0] - start).abs() < 1e-8 && (u[1] - start - sweep).abs() < 1e-8,
+        "{u:?}, from {start} round {sweep}"
+    );
+    assert!(v[0].abs() < 1e-8 && (v[1] - 1.0).abs() < 1e-8, "{v:?}");
+
+    let CurveEval::Spline(spline) = CurveEval::new(&edge).unwrap() else {
+        panic!("a spline");
+    };
+    let form = SurfaceEval::new(&cylinder).unwrap();
+    let mut none = 0;
+    let far = box_bound::reach(
+        &form,
+        &spline,
+        [0.0, 1.0],
+        start,
+        0,
+        1.0,
+        start,
+        1e-12,
+        &mut none,
+    )
+    .expect("past the start");
+    // Taken at its bound: no less than the arc's end.
+    assert!(far >= start + sweep - 1e-8 && far < start + TAU, "{far}");
 }
 
 /// A loop that goes round a cylinder once and backs up a little (along a notch: a slot wall, the

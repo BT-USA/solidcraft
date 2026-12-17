@@ -15,7 +15,7 @@ use super::surface::{Axes, SurfaceEval};
 use crate::math::det;
 use std::f64::consts::TAU;
 
-/// The most pieces one edge has halved.
+/// The most bounded pieces one edge has halved.
 pub(super) const MAX_PIECES: usize = 1 << 12;
 
 /// The most halvings of one piece.
@@ -100,7 +100,8 @@ pub(super) fn reach(
     (best > top + slack).then_some(sign * best)
 }
 
-/// Raises `best` to the farthest the piece goes, and returns the parameter at its end.
+/// Raises `best` to the farthest the piece goes, and returns the parameter at its end. The
+/// halves are taken in order, each angle's turn settled by where the one before it ended.
 fn halve(
     form: &SurfaceEval,
     whole: Piece,
@@ -110,42 +111,43 @@ fn halve(
     best: &mut f64,
     left: &mut usize,
 ) -> f64 {
-    let mut end = whole.near;
-    if let Some(r) = range(form, d, &whole) {
-        end = r.last;
-    }
+    let mut near = whole.near;
+    // Halvings of pieces that have no bound, apart from the budget: without them there is
+    // nothing to take. An arc needs a few; only a piece on the axis, where the angle is no
+    // function of the point, uses them up.
+    let mut unbounded = 4 * MAX_DEPTH;
     let mut stack = vec![whole];
-    while let Some(piece) = stack.pop() {
-        let found = range(form, d, &piece);
-        let mut near = piece.near;
-        if let Some(r) = &found {
+    while let Some(mut piece) = stack.pop() {
+        piece.near = near;
+        if let Some(r) = range(form, d, &piece) {
             *best = best.max(sign * r.first).max(sign * r.last);
             let upper = (sign * r.lo).max(sign * r.hi);
-            if upper <= *best + slack + r.slack {
+            let pruned = upper <= *best + slack + r.slack;
+            if pruned || *left == 0 || piece.depth >= MAX_DEPTH {
+                if !pruned {
+                    *best = best.max(upper);
+                }
+                near = r.last;
                 continue;
             }
-            if *left == 0 || piece.depth >= MAX_DEPTH {
-                *best = best.max(upper);
-                continue;
-            }
+            *left -= 1;
             near = r.first;
-        } else if *left == 0 || piece.depth >= MAX_DEPTH {
+        } else if unbounded == 0 || piece.depth >= MAX_DEPTH {
             continue;
+        } else {
+            unbounded -= 1;
         }
-        *left = left.saturating_sub(1);
         let (first, second) = split(&piece.ctrl);
-        let half = |ctrl, near| Piece {
+        let half = |ctrl| Piece {
             ctrl,
             err: piece.err,
             near,
             depth: piece.depth + 1,
         };
-        let first = half(first, near);
-        let middle = range(form, d, &first).map_or(near, |r| r.last);
-        stack.push(half(second, middle));
-        stack.push(first);
+        stack.push(half(second));
+        stack.push(half(first));
     }
-    end
+    near
 }
 
 /// World Bézier controls, with their rounding bounds, in the frame; the coordinates' rounding.
