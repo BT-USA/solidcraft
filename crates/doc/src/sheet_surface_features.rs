@@ -1070,8 +1070,8 @@ impl SurfaceSheet {
     /// where it runs nearly along the edge, the end moves square to it; where it is round, the
     /// strip runs square from where the round crosses the bend's start, taking all of the round
     /// between the two lines (see `moved_ends` and `round_ends`). Where two stretches of a split
-    /// edge meet, each one's strip ends square to the edge there.
-    fn move_stretch(&mut self, i: usize, (a, b): (Vec2, Vec2), (p, q): (Vec2, Vec2), by: f64) -> Result<()> {
+    /// edge meet, each one's strip ends square to the edge there. `along` is the edge's unit way.
+    fn move_stretch(&mut self, i: usize, (a, b): (Vec2, Vec2), (p, q): (Vec2, Vec2), by: f64, along: Vec2) -> Result<()> {
         if by.abs() <= 1e-9 {
             return Ok(());
         }
@@ -1092,6 +1092,15 @@ impl SurfaceSheet {
         }
         if let Some((r, origins)) = out.geometry.pop().zip(out.origins.pop()) {
             self.set_panel_region(i, r, origins)?;
+        }
+        // A side that runs on along the plate's own side beside the edge is that side; one that
+        // leaves it square belongs to the flange, and a later flange must not carry it on.
+        if by > 0.0
+            && let Some(panel) = self.sheet.panels.get(i)
+        {
+            let name = panel.name.clone();
+            let square = [(a, p), (b, q)].into_iter().filter(|&(from, to)| from.steps_square(to, along, 1e-6));
+            self.strip_sides.extend(square.map(|(from, to)| (name.clone(), from, to)));
         }
         Ok(())
     }
@@ -1191,6 +1200,11 @@ impl SurfaceSheet {
         let slant = |s: Option<&Seg2>| -> f64 {
             let Some(Seg2::Line { a: x, b: y }) = s.copied() else { return 0.0 };
             let Some(w) = (y - x).normalized() else { return 0.0 };
+            // The side of a strip another flange added is no side of the plate to carry on: that
+            // flange stands beside this end, which is square, as at a junction.
+            if self.beside_a_flange(i, x, y) {
+                return 0.0;
+            }
             let across = w.dot(out);
             if across.abs() < 0.1 { 0.0 } else { w.dot(d) / across }
         };
@@ -1205,6 +1219,16 @@ impl SurfaceSheet {
             return (through(a), through(b));
         };
         (slant(segs.get((k + n - 1) % n)), slant(segs.get((k + 1) % n)))
+    }
+
+    /// Whether the segment `x`–`y` of panel `i`'s outline is the side of a strip a flange added to
+    /// move the panel's edge out, running square from that edge (see `move_stretch`).
+    fn beside_a_flange(&self, i: usize, x: Vec2, y: Vec2) -> bool {
+        const ON: f64 = 1e-6;
+        let Some(panel) = self.sheet.panels.get(i) else { return false };
+        self.strip_sides
+            .iter()
+            .any(|(name, a, p)| *name == panel.name && ((x.dist(*a) <= ON && y.dist(*p) <= ON) || (x.dist(*p) <= ON && y.dist(*a) <= ON)))
     }
 
     /// A new flat panel `len` along and `depth` deep, joined to a free edge by `bend` with its
@@ -1676,7 +1700,7 @@ impl SurfaceSheet {
             // runs a thickness past its anchor and takes that strip, leaving the panel's other
             // edges (and the rips along them) as they are.
             if (run.by > 0.0 || run.by < -t - 1e-9) && (run.strip.1 - run.strip.0).dot(d) > 1e-9 {
-                self.move_stretch(edge.panel, run.strip, run.anchor, run.by)?;
+                self.move_stretch(edge.panel, run.strip, run.anchor, run.by, d)?;
             }
             let bend = Bend {
                 angle: run.angle,

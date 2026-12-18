@@ -26,6 +26,9 @@ pub trait Vec2Geom {
     fn len2(self) -> f64;
     /// The distance to `o`, as [`Vec2Geom::len`] of the difference.
     fn dist(self, o: Vec2) -> f64;
+    /// Whether the step to `to` runs square to the unit direction `along`, to within `tolerance`
+    /// in length.
+    fn steps_square(self, to: Vec2, along: Vec2, tolerance: f64) -> bool;
     /// The unit vector by [`Vec2Geom::len`]: `None` unless the length is finite and above [`EPS`].
     fn normalized(self) -> Option<Vec2>;
     /// Rotated +90°.
@@ -62,6 +65,9 @@ impl Vec2Geom for Vec2 {
     }
     fn len(self) -> f64 {
         det::hypot(self.x, self.y)
+    }
+    fn steps_square(self, to: Vec2, along: Vec2, tolerance: f64) -> bool {
+        (to - self).dot(along).abs() <= tolerance
     }
     fn len2(self) -> f64 {
         self.dot(self)

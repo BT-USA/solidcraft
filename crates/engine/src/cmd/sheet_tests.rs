@@ -9090,6 +9090,94 @@ fn a_wall_on_a_web_mitred_to_a_floor_builds_whatever_the_floor_reaches_under_it(
     }
 }
 
+/// #34074: a flange beside one set back at an obtuse corner stands square at that end. It took the
+/// slant of its end from the side of the strip the earlier flange had added to the plate, flared
+/// past the corner through that flange's wall, and the sew refused it ("sew: ambiguous edge
+/// contact"). T = R = 1, no relief width, 90°, outside, 20 high; the far end of the second edge
+/// is square to the plate's side there.
+///
+/// At 150° the sew let the flared flange through, so that one built, wrong.
+///
+/// By hand: the plate is 60 × 40 plus a triangle on its top side, at 1 thick: base 40 and height
+/// 20 (135°, second edge 20·√2), or base 40 and height 10·√3 (150°, second edge 20). Each flange
+/// adds, per mm of its edge, T·(20 − R − T + (π/2)(R + T/2)) = 20.356194: 4190.008 and 3967.782
+/// in all. The second flange is added to the design saved and opened again.
+#[test]
+fn a_flange_beside_one_set_back_at_an_obtuse_corner_stands_square_there() {
+    let root = |x: f64| x.sqrt();
+    for (apex, second, plate, hand) in
+        [([40.0, 60.0], 20.0 * root(2.0), 2800.0, 4190.008), ([50.0, 40.0 + 10.0 * root(3.0)], 20.0, 2400.0 + 200.0 * root(3.0), 3967.782)]
+    {
+        let mut s = Session::default();
+        run(&mut s, "sheet.manage_rules", json!({"name": "S1", "thickness": "1 mm", "bend_radius": "1 mm", "relief_width": "0 mm", "active": true}));
+        run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Base"}));
+        run(&mut s, "sketch.line", json!({"points": [[0, 0], [60, 0], [60, 40], [apex[0], apex[1]], [20, 40], [0, 40]], "closed": true}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "sheet.flange", json!({"sketch": "Base"}));
+        let flange = |at: [f64; 3]| json!({"type": "edge", "edges": [at], "height": "20 mm", "position": "outside"});
+        let mut first = flange([60.0, 20.0, 0.0]);
+        first["end_setback"] = json!("1e-7 mm");
+        run(&mut s, "sheet.flange", first);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flange.sc");
+        run(&mut s, "file.save", json!({"path": path}));
+        let mut s = Session::default();
+        run(&mut s, "doc.open", json!({"path": path}));
+        run(&mut s, "sheet.flange", flange([(60.0 + apex[0]) / 2.0, (40.0 + apex[1]) / 2.0, 0.0]));
+        // With no relief width there is no relief to cut at the corner, which is warned of.
+        assert!(s.model.results.iter().all(|r| r.error.is_none() && r.warning.as_ref().is_none_or(|w| w.starts_with("no bend relief"))));
+        let m = run(&mut s, "inspect.measure", json!({}));
+        assert_eq!(m["bodies"].as_array().map(Vec::len), Some(1), "{m}");
+        assert_eq!(flat(&mut s)["outline"].as_array().map(Vec::len), Some(1));
+        let want = plate + (40.0 + second) * (18.0 + FRAC_PI_2 * 1.5);
+        assert!((want - hand).abs() < 1e-3, "{want}");
+        let got = m["total"]["volume_mm3"].as_f64().unwrap_or(f64::NAN);
+        assert!(rel(got, want) < 1e-4, "{got} vs {want}");
+    }
+}
+
+/// The plate's own side that leaves the set-back flange's edge square is still the plate's to
+/// carry on, however short the set-back. By hand: the slanted edge (20, 25)–(0, 55) is 10·√13
+/// long, and its bend starts 2 mm inside it, so it runs on 2·2/3 along the plate's top side and
+/// 2·3/2 along its left side.
+#[test]
+fn a_short_set_back_leaves_the_plates_own_side_to_the_flange_beside_it() {
+    for set_back in ["1e-7 mm", "5e-7 mm", "1e-3 mm"] {
+        let mut s = Session::default();
+        run(&mut s, "sheet.manage_rules", json!({"name": "S1", "thickness": "1 mm", "bend_radius": "1 mm", "relief_width": "0 mm", "active": true}));
+        run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Base"}));
+        run(&mut s, "sketch.line", json!({"points": [[0, 0], [90, 0], [90, 25], [20, 25], [0, 55]], "closed": true}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "sheet.flange", json!({"sketch": "Base"}));
+        let flange = |at: [f64; 3]| json!({"type": "edge", "edges": [at], "height": "20 mm", "position": "outside"});
+        let mut first = flange([90.0, 12.0, 0.0]);
+        first["end_setback"] = json!(set_back);
+        run(&mut s, "sheet.flange", first);
+        run(&mut s, "sheet.flange", flange([10.0, 40.0, 0.0]));
+        let want = 10.0 * 13.0_f64.sqrt() + 4.0 / 3.0 + 3.0;
+        let got = bend_lengths(&mut s);
+        assert!(got.len() == 2 && (got[1] - want).abs() < 1e-5, "{set_back}: {got:?} vs {want}");
+    }
+}
+
+/// `sheet-flange-beside-set-back-before-34074.sc`, the 150° shape above with both flanges, saved
+/// with its model by main's CLI from just before the change: its second flange passes through the
+/// first one's wall (4105.6 against 3967.8 by hand). A window shows the saved body, evaluates the
+/// flanges again, says the body came out differently and keeps it; Undo shows the rebuilt one.
+#[test]
+fn a_flange_saved_through_the_one_beside_it_says_it_came_out_differently() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/sheet-flange-beside-set-back-before-34074.sc");
+    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+    run(&mut s, "doc.open", json!({"path": path}));
+    let volume = |s: &mut Session| run(s, "inspect.measure", json!({}))["total"]["volume_mm3"].as_f64().unwrap_or(f64::NAN);
+    assert!(rel(volume(&mut s), 4105.6025) < 1e-6, "shown as saved: {}", volume(&mut s));
+    let said = s.settle_recheck(true).join(" ");
+    assert!(said.contains("came out differently") && said.contains("Undo shows the rebuilt one"), "{said:?}");
+    assert!(rel(volume(&mut s), 4105.6025) < 1e-6, "kept as saved: {}", volume(&mut s));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(rel(volume(&mut s), 3967.782) < 1e-4, "rebuilt: {}", volume(&mut s));
+}
+
 /// The same wall set back at the end where the corner's rip runs up the web: the rip's lap
 /// already holds the wall's bend (g/2)·√2 = 1.767767 off the web's end there, so a set-back up to
 /// that changes nothing, and a longer one shortens the bend by what it reaches past the lap. A

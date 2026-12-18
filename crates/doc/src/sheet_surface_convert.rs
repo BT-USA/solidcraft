@@ -4312,6 +4312,10 @@ pub struct SurfaceSheet {
     /// Rips derived from an original converted edge, by the sheet's joint index.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub converted_rips: BTreeMap<usize, ConvertedRip>,
+    /// Sides of the strips that flanges added to panels (see `move_stretch`) which run square from
+    /// the flange's edge: the panel's name, the old corner and the new one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) strip_sides: Vec<(String, Vec2, Vec2)>,
     /// What each face of its body was made for, as it was last built (see [`SheetFace`]): what it
     /// reports to the model, which names its faces from it (#7990). Never a name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -4800,6 +4804,7 @@ impl SurfaceSheet {
             sketch_curves: Vec::new(),
             converted_boundaries: BTreeMap::new(),
             converted_rips: BTreeMap::new(),
+            strip_sides: Vec::new(),
             parts: Vec::new(),
             recipes,
             holes: Vec::new(),
@@ -5037,6 +5042,7 @@ impl SurfaceSheet {
             sketch_curves,
             converted_boundaries: BTreeMap::new(),
             converted_rips: BTreeMap::new(),
+            strip_sides: Vec::new(),
             parts: Vec::new(),
             recipes,
             holes: Vec::new(),
