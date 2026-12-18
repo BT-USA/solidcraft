@@ -169,7 +169,46 @@ pub(super) fn carry(
         SurfaceEval::Torus { .. } => &[0, 1],
         _ => &[0],
     };
-    let (a, b) = (from.min(to), from.max(to));
+    let mut spans = spans_between(axes, curve, [from.min(to), from.max(to)]);
+    if to < from {
+        spans.reverse();
+        for (ctrl, _) in &mut spans {
+            ctrl.reverse();
+        }
+    }
+    for &d in round {
+        let turned = spans.iter().try_fold(0.0, |sum, (ctrl, err)| {
+            let r = range(form, d, &piece(ctrl, *err, 0.0, 0))?;
+            Some(sum + (r.hi - r.lo))
+        });
+        if turned.is_some_and(|t| t < PI) {
+            continue;
+        }
+        let Some(at) = near.get_mut(d) else {
+            continue;
+        };
+        for (ctrl, err) in &spans {
+            walk(form, d, piece(ctrl, *err, *at, 0), at, |_| {});
+        }
+    }
+    near
+}
+
+/// How far the curve turns in the angle round the axis over `[a, b]`, by the bounds of its
+/// pieces' controls (never less than it does); the step at a pole or an apex is not a turn.
+pub(super) fn turned(form: &SurfaceEval, curve: &EvalCurve, ends: [f64; 2]) -> Option<f64> {
+    let spans = spans_between(frame(form)?, curve, ends);
+    let (mut sum, mut near) = (0.0, 0.0);
+    for (ctrl, err) in &spans {
+        walk(form, 0, piece(ctrl, *err, near, 0), &mut near, |r| {
+            sum += r.hi - r.lo;
+        });
+    }
+    Some(sum)
+}
+
+/// The controls of each knot span of the curve over `[a, b]`, in the frame.
+fn spans_between(axes: &Axes, curve: &EvalCurve, [a, b]: [f64; 2]) -> Vec<(Controls, f64)> {
     let knots = curve.knots();
     let inner = knots.partition_point(|k| *k <= a);
     let mut start = a;
@@ -188,46 +227,35 @@ pub(super) fn carry(
             start = end;
         }
     }
-    if to < from {
-        spans.reverse();
-        for (ctrl, _) in &mut spans {
-            ctrl.reverse();
-        }
-    }
-    let piece = |ctrl: &Controls, err, near, depth| Piece {
-        ctrl: ctrl.clone(),
+    spans
+}
+
+fn piece(ctrl: &[[f64; 4]], err: f64, near: f64, depth: u32) -> Piece {
+    Piece {
+        ctrl: ctrl.to_vec(),
         err,
         near,
         depth,
-    };
-    for &d in round {
-        let turned = spans.iter().try_fold(0.0, |sum, (ctrl, err)| {
-            let r = range(form, d, &piece(ctrl, *err, 0.0, 0))?;
-            Some(sum + (r.hi - r.lo))
-        });
-        if turned.is_some_and(|t| t < PI) {
-            continue;
-        }
-        let Some(at) = near.get_mut(d) else {
-            continue;
-        };
-        for (ctrl, err) in &spans {
-            let mut unbounded = 4 * MAX_DEPTH;
-            let mut stack = vec![piece(ctrl, *err, *at, 0)];
-            while let Some(mut p) = stack.pop() {
-                p.near = *at;
-                if let Some(r) = range(form, d, &p) {
-                    *at = r.last;
-                } else if unbounded > 0 && p.depth < MAX_DEPTH {
-                    unbounded -= 1;
-                    let (first, second) = split(&p.ctrl);
-                    stack.push(piece(&second, p.err, *at, p.depth + 1));
-                    stack.push(piece(&first, p.err, *at, p.depth + 1));
-                }
-            }
+    }
+}
+
+/// Follows parameter `d` through a span in order, halving what has no bound, and leaves `at` as
+/// its value at the end.
+fn walk(form: &SurfaceEval, d: usize, span: Piece, at: &mut f64, mut bounded: impl FnMut(&Range)) {
+    let mut unbounded = 4 * MAX_DEPTH;
+    let mut stack = vec![span];
+    while let Some(mut p) = stack.pop() {
+        p.near = *at;
+        if let Some(r) = range(form, d, &p) {
+            *at = r.last;
+            bounded(&r);
+        } else if unbounded > 0 && p.depth < MAX_DEPTH {
+            unbounded -= 1;
+            let (first, second) = split(&p.ctrl);
+            stack.push(piece(&second, p.err, *at, p.depth + 1));
+            stack.push(piece(&first, p.err, *at, p.depth + 1));
         }
     }
-    near
 }
 
 /// World Bézier controls, with their rounding bounds, in the frame; the coordinates' rounding.
@@ -296,7 +324,13 @@ fn radius_squared(ctrl: &[[f64; 4]]) -> (f64, f64) {
 /// The angles of the points `hull` and of `ends`, all within a quarter turn of the hull's mean
 /// direction, the turn taken so that the first end is next to `near`; `None` when the points are
 /// not in one half plane (the angle then has no bound).
-fn angles(hull: &[[f64; 2]], ends: [[f64; 2]; 2], near: f64) -> Option<(f64, f64, f64, f64)> {
+///
+/// A point within `axis` (its rounding) of the origin has no angle and needs none: a positive
+/// sum turns only with its other terms. An end there takes the angle of the first point off it,
+/// the direction the curve leaves in (a meridian out of a pole or an apex).
+fn angles(hull: &[[f64; 2]], axis: f64, near: f64) -> Option<(f64, f64, f64, f64)> {
+    let turns = |p: &&[f64; 2]| det::hypot(p[0], p[1]) > axis;
+    let ends = [*hull.iter().find(turns)?, *hull.iter().rev().find(turns)?];
     let (x, y) = hull
         .iter()
         .fold((0.0, 0.0), |(x, y), p| (x + p[0], y + p[1]));
@@ -305,7 +339,7 @@ fn angles(hull: &[[f64; 2]], ends: [[f64; 2]; 2], near: f64) -> Option<(f64, f64
         (dot > 0.0).then(|| det::atan2(x * p[1] - y * p[0], dot))
     };
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for p in hull {
+    for p in hull.iter().filter(turns) {
         let a = off(p)?;
         (lo, hi) = (lo.min(a), hi.max(a));
     }
@@ -340,7 +374,7 @@ fn range(form: &SurfaceEval, d: usize, piece: &Piece) -> Option<Range> {
     };
     if d == 0 {
         let hull: Vec<[f64; 2]> = points.iter().map(|r| [r[0], r[1]]).collect();
-        let a = angles(&hull, [[p[0], p[1]], [q[0], q[1]]], piece.near)?;
+        let a = angles(&hull, piece.err, piece.near)?;
         return Some(span(a, turn(rho_lo)));
     }
     match form {
@@ -364,22 +398,31 @@ fn range(form: &SurfaceEval, d: usize, piece: &Piece) -> Option<Range> {
             ))
         }
         SurfaceEval::Sphere { radius, .. } => {
+            // The first and last points are the ends'; the box between them holds the rest.
             let hull = [
+                [rho_p, p[2]],
                 [rho_lo, z_lo],
                 [rho_hi, z_lo],
                 [rho_lo, z_hi],
                 [rho_hi, z_hi],
+                [rho_q, q[2]],
             ];
-            let a = angles(&hull, [[rho_p, p[2]], [rho_q, q[2]]], 0.0)?;
+            let a = angles(&hull, 0.0, 0.0)?;
             Some(span(a, turn(radius.abs())))
         }
         SurfaceEval::Torus {
             major, minor, tube, ..
         } => {
             let (inner, outer) = (rho_lo - major, rho_hi - major);
-            let hull = [[inner, z_lo], [outer, z_lo], [inner, z_hi], [outer, z_hi]];
-            let ends = [[rho_p - major, p[2]], [rho_q - major, q[2]]];
-            let (lo, hi, first, last) = angles(&hull, ends, piece.near + tube)?;
+            let hull = [
+                [rho_p - major, p[2]],
+                [inner, z_lo],
+                [outer, z_lo],
+                [inner, z_hi],
+                [outer, z_hi],
+                [rho_q - major, q[2]],
+            ];
+            let (lo, hi, first, last) = angles(&hull, 0.0, piece.near + tube)?;
             Some(span(
                 (lo - tube, hi - tube, first - tube, last - tube),
                 turn(minor.abs()),

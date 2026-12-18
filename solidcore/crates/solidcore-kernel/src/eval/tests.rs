@@ -2048,6 +2048,95 @@ fn a_face_box_is_the_patch_angle_at_any_knot_spacing() {
     }
 }
 
+/// A sphere's octant (and narrower and wider lunes cut at the equator) and a sector of a cone as
+/// one closed quadratic through the pole or apex: the steps beside it are walked like any other,
+/// so knots crowded into them lose neither side. The pole at the loop's join and in its middle,
+/// both ways.
+#[test]
+fn a_face_box_holds_a_spline_that_goes_round_beside_a_pole() {
+    let frame = Frame {
+        origin: [0.; 3],
+        x_axis: [1., 0., 0.],
+        y_axis: [0., 1., 0.],
+    };
+    let sphere = Surface::Sphere {
+        frame: frame.clone(),
+        radius: 1.0,
+    };
+    // Radius 1 at height 0, closing to its apex at height 1.
+    let cone = Surface::Cone {
+        frame,
+        radius_at_origin: 1.0,
+        half_angle: -TAU / 8.0,
+    };
+    let quarter = TAU / 4.0;
+    for (surface, straight, high) in [(&sphere, false, quarter), (&cone, true, 1.0)] {
+        for degrees in [1.0_f64, 30.0, 90.0, 150.0, 179.0] {
+            let turn = degrees.to_radians();
+            let (s, c) = det::sin_cos(turn);
+            let pole = [0.0, 0.0, 1.0];
+            let (x, y) = ([1.0, 0.0, 0.0], [c, s, 0.0]);
+            // Each arc's middle control is (A + B) / (1 + cos) with weight cos of half its
+            // angle.
+            let arc = |a: [f64; 3], b: [f64; 3], angle: f64| {
+                let w = det::cos(angle / 2.0);
+                let dot = det::cos(angle);
+                let m: [f64; 3] = std::array::from_fn(|i| (a[i] + b[i]) / (1.0 + dot) * w);
+                [[m[0], m[1], m[2], w], [b[0], b[1], b[2], 1.0]]
+            };
+            // A side from the pole or apex: a meridian, or the cone's straight ruling.
+            let side = |a: [f64; 3], b: [f64; 3]| {
+                if straight {
+                    let m: [f64; 3] = std::array::from_fn(|i| (a[i] + b[i]) / 2.0);
+                    [[m[0], m[1], m[2], 1.0], [b[0], b[1], b[2], 1.0]]
+                } else {
+                    arc(a, b, quarter)
+                }
+            };
+            let sides = [
+                (pole, side(pole, x)),
+                (x, arc(x, y, turn)),
+                (y, side(y, pole)),
+            ];
+            for first in 0..3 {
+                let start = sides[first].0;
+                let mut homogeneous = vec![[start[0], start[1], start[2], 1.0]];
+                for k in 0..3 {
+                    homogeneous.extend(sides[(first + k) % 3].1);
+                }
+                for (a, b) in [
+                    (1.0 / 256.0, 1.0 / 16.0),
+                    (1.0 / 32.0, 1.0 / 16.0),
+                    (0.5, 0.5_f64.next_up()),
+                    (1.0 / 256.0, (1.0_f64 / 256.0).next_up()),
+                    (15.0 / 16.0, 255.0 / 256.0),
+                    (0.3, 0.7),
+                ] {
+                    let edge = Curve::RationalSpline {
+                        knots: vec![0.0, 0.0, 0.0, a, a, b, b, 1.0, 1.0, 1.0],
+                        homogeneous: homogeneous.clone(),
+                    };
+                    for forward in [true, false] {
+                        let used = [(&edge, [0.0, 1.0], forward)];
+                        let [u, v] = form::extent(surface, &[used.to_vec()], 1e-9)
+                            .unwrap()
+                            .expect("an extent");
+                        let off = u[0].rem_euclid(TAU);
+                        assert!(
+                            (u[1] - u[0] - turn).abs() < 1e-8 && off.min(TAU - off) < 1e-8,
+                            "{straight} {degrees}, from {first}, {a} {b}, {forward}: {u:?}"
+                        );
+                        assert!(
+                            v[0].abs() < 1e-8 && (v[1] - high).abs() < 1e-7,
+                            "{straight} {degrees}, from {first}, {a} {b}, {forward}: {v:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A loop that goes round a cylinder once and backs up a little (along a notch: a slot wall, the
 /// curve where two drill points meet) has a box a little wider than a turn, but it does not wind:
 /// its face is one turn wide, like any other band. A loop that goes back more than a turn (a

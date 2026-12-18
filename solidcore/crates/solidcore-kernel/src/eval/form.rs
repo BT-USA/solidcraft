@@ -1056,7 +1056,19 @@ fn extent_raw(
             let (lowest, highest) = (t0.min(*t1), t0.max(*t1));
             let span = highest - lowest;
             let mut points = EXTENT_POINTS;
-            if span > 0.0
+            // (not upstream) A spline an analytic form can bound ([`box_bound`]).
+            let exact = match &curve {
+                CurveEval::Spline(s) if box_bound::bounds(&eval, s) => Some(s),
+                _ => None,
+            };
+            // Its controls say how far it turns. Within one turn the walk follows it from
+            // them, and there is no rate to read: a sector crowded into a short stretch of its
+            // parameter is fast there and winds no further.
+            let within = exact.is_some_and(|s| {
+                box_bound::turned(&eval, s, [lowest, highest]).is_some_and(|t| t <= TAU)
+            });
+            if !within
+                && span > 0.0
                 && matches!(label, Surface::Cylinder { .. } | Surface::Cone { .. })
                 && period.iter().any(Option::is_some)
             {
@@ -1139,11 +1151,6 @@ fn extent_raw(
                 }
                 points = points.max(needed as usize);
             }
-            // (not upstream) A spline an analytic form can bound ([`box_bound`]).
-            let exact = match &curve {
-                CurveEval::Spline(s) if box_bound::bounds(&eval, s) => Some(s),
-                _ => None,
-            };
             let mut samples: Vec<(f64, [f64; 2], [bool; 2], usize)> = Vec::new();
             for k in 0..=points {
                 let f = k as f64 / points as f64;
@@ -1285,26 +1292,29 @@ fn extent_raw(
                     }
                 }
                 for (a, b) in ordered.iter().zip(ordered.iter().skip(1)) {
+                    // A step that leaves or reaches a pole is walked too: the edge may go
+                    // anywhere and back inside it. It goes with the sample off the pole, whose
+                    // point also settles the turn.
+                    let pole = |s: &(f64, [f64; 2], [bool; 2], usize)| s.2[0] || s.2[1];
+                    let (passed, near) = match (pole(a), pole(b)) {
+                        (true, false) => (b.3, box_bound::carry(&eval, spline, [b.0, a.0], b.1)),
+                        (false, true) => (a.3, a.1),
+                        _ if a.3 == b.3 => (a.3, a.1),
+                        // A pole between them, on no sample.
+                        _ => continue,
+                    };
                     for d in 0..2 {
-                        // A pole between them: the angle it collapses is no function of the
-                        // point.
-                        if a.3 != b.3 || ix(&a.2, d) || ix(&b.2, d) {
-                            continue;
-                        }
-                        let Some(row) = tops.get_mut(a.3).and_then(|p| p.get_mut(d)) else {
+                        let Some(row) = tops.get_mut(passed).and_then(|p| p.get_mut(d)) else {
                             continue;
                         };
                         for (sign, top) in [1.0, -1.0].into_iter().zip(row) {
-                            if !top.is_finite() {
-                                continue;
-                            }
                             let ends = [a.0, b.0];
-                            let near = ix(&a.1, d);
+                            let near = ix(&near, d);
                             if let Some(x) = box_bound::reach(
                                 &eval, spline, ends, near, d, sign, *top, SLACK, &mut left,
                             ) {
                                 *top = sign * x;
-                                bounds.push((a.3, d, x));
+                                bounds.push((passed, d, x));
                             }
                         }
                     }
