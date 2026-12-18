@@ -571,7 +571,7 @@ fn face_plane(k: &Kernel, target: &Brep, f: FaceId) -> Result<Option<(Point3, Ve
 }
 
 /// How a stretch of a curve lies against a plane, from its control points' hull alone.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Stand {
     /// Further than `tol` off the plane on its positive side throughout.
     Above,
@@ -583,9 +583,10 @@ enum Stand {
     Open,
     /// Not settled, but no longer than `tol` in space: no more than a point of the
     /// transition between two of the others. `below` and `above` say which side of the
-    /// `tol` band its hull reaches past, with the rounding margin counted out, so a run of
-    /// them is only a transition toward the side it does not reach past.
-    Short { below: bool, above: bool },
+    /// `tol` band its hull reaches past, with the rounding margin counted out, and `len` bounds
+    /// its length in space, so a run of them is only a transition toward the side it does not
+    /// reach past, if it is short.
+    Short { below: bool, above: bool, len: f64 },
 }
 
 /// How the stretch `[t0, t1]` of `curve` (a trimmed copy, so its control polygon is the
@@ -644,6 +645,7 @@ fn stand_over(
         Stand::Short {
             below: lo - margin < -tol,
             above: hi + margin > tol,
+            len: 2.0 * reach,
         }
     } else {
         Stand::Open
@@ -662,6 +664,10 @@ fn stand_over(
 fn meets_plane_only_at_ends(k: &Kernel, curve: &Curve, q: Point3, n: Vec3, tol: f64) -> bool {
     const HALVINGS: u32 = 64;
     const CUTS: u32 = 20_000;
+    /// How many `tol` long the short stretches of a transition may add up to: one that
+    /// crosses the band's edge at a steep angle is no longer than one `tol`, a slanting one a
+    /// few; longer is a graze or a wander the hull cannot settle.
+    const TRANSITION: f64 = 4.0;
     let mut cuts = 0_u32;
     let span = curve.natural_interval();
     let mut leaves: Vec<Stand> = Vec::new();
@@ -697,15 +703,38 @@ fn meets_plane_only_at_ends(k: &Kernel, curve: &Curve, q: Point3, n: Vec3, tol: 
     if !inner.iter().all(|&s| s == side) {
         return false;
     }
-    // what is left of the ends is the stretch within tol and the points of transition
-    // from it, none of which may reach past the band on the side the curve does not go to:
-    // a run of them that does is a dip out of the band, or a crossing, that the margin
-    // alone kept from being Below or Above
+    // what is left of the ends is the stretch within tol and then a run of short stretches,
+    // the point of transition from it: in that order, as long as a point of transition is,
+    // and reaching past the band on the side the curve goes to only. A run that comes back
+    // to the band, wanders on, or reaches past the other side is a dip out of the band, or a
+    // crossing, that the margin alone kept from being Below or Above.
     let (before, after) = (leaves.get(..first), leaves.get(last + 1..));
-    before.into_iter().chain(after).flatten().all(|s| match *s {
-        Stand::Short { below, above } => !(if side == Stand::Above { below } else { above }),
-        _ => true,
-    })
+    let Some((before, after)) = before.zip(after) else {
+        return false;
+    };
+    let toward_side = |s: &Stand| match *s {
+        Stand::Short { below, above, len } => {
+            let past_the_other_side = if side == Stand::Above { below } else { above };
+            (!past_the_other_side).then_some(len)
+        }
+        _ => Some(0.0),
+    };
+    let transition_ok = |from_end: &mut dyn Iterator<Item = &Stand>| {
+        let (mut run, mut in_run) = (0.0_f64, false);
+        for s in from_end {
+            let Some(len) = toward_side(s) else {
+                return false;
+            };
+            match s {
+                Stand::Within if in_run => return false,
+                Stand::Short { .. } => in_run = true,
+                _ => {}
+            }
+            run += len;
+        }
+        run <= TRANSITION * tol
+    };
+    transition_ok(&mut before.iter()) && transition_ok(&mut after.iter().rev())
 }
 
 /// What a move of an edge onto its crease leaves to the trim: geometry that no longer
@@ -4540,28 +4569,38 @@ mod tests {
     /// x = 0.15 and the crossing at x = 0.25, within a few `tol` of each other: the stretches
     /// between them are no longer than `tol`, and with `q` far away the margin keeps the dip
     /// from being Below. A run of such short stretches that reaches past the band on the
-    /// side the curve does not go to is not an end stretch.
+    /// side the curve does not go to, or comes back to the band, or is long, is not an end
+    /// stretch. The second curve has `z / tol` `[0, 1.005, 1.005, -1.005, 4, 4, 0]`.
     #[test]
     fn a_run_of_short_stretches_around_a_dip_is_not_an_end_stretch() {
         let k = Kernel::default();
         let tol = 4e-5;
         let n = Vec3::new(0.0, 0.0, 1.0);
-        let knots = vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 8.0, 8.0, 8.0];
         let xs = [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 100.0];
-        let zs = [0.0, -1.005, -1.005, 1.005, 4.0, 4.0, 0.0];
-        let pts: Vec<(f64, f64, f64)> = xs
-            .iter()
-            .zip(zs)
-            .map(|(&x, z)| (x / 100.0, 0.0, z * tol))
-            .collect();
-        let c = quadratic(&pts, knots);
-        for q in [
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.0, 1.0e3, 0.0),
-            Point3::new(0.0, 1.0e6, 0.0),
-            Point3::new(1.0e6, 1.0e6, 0.0),
+        // the dip below the band before the main peak, and a first peak on the main peak's
+        // side that leaves the band and comes back into it (to -0.28 tol at x = 0.275)
+        for zs in [
+            [0.0, -1.005, -1.005, 1.005, 4.0, 4.0, 0.0],
+            [0.0, 1.005, 1.005, -1.005, 4.0, 4.0, 0.0],
         ] {
-            assert!(!meets_plane_only_at_ends(&k, &c, q, n, tol), "q {q:?}");
+            let knots = vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 8.0, 8.0, 8.0];
+            let pts: Vec<(f64, f64, f64)> = xs
+                .iter()
+                .zip(zs)
+                .map(|(&x, z)| (x / 100.0, 0.0, z * tol))
+                .collect();
+            let c = quadratic(&pts, knots);
+            for q in [
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0e3, 0.0),
+                Point3::new(0.0, 1.0e6, 0.0),
+                Point3::new(1.0e6, 1.0e6, 0.0),
+            ] {
+                assert!(
+                    !meets_plane_only_at_ends(&k, &c, q, n, tol),
+                    "z/tol {zs:?} q {q:?}"
+                );
+            }
         }
     }
 
