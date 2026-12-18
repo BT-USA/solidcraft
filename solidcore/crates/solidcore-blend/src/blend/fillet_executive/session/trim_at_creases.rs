@@ -590,7 +590,9 @@ enum Stand {
 /// stretch's own) lies against the plane through `q` with unit normal `n`, with `tol`: the
 /// signed distance to a plane is linear, so a B-spline with positive weights lies between
 /// its control points' least and greatest, counted out by `1024 eps` of the largest
-/// coordinate for the trim's and the dot product's rounding. `None` for a curve kind
+/// coordinate for the trim's and the dot product's rounding, in both directions: a stretch is
+/// Above, Below or Within only when it is so with that much added to its range or taken
+/// from it, whichever is harder. `None` for a curve kind
 /// [`hull_points`] cannot bound, or one that will not copy or trim (the caller keeps the
 /// imprint then).
 fn stand_over(
@@ -634,7 +636,7 @@ fn stand_over(
         Stand::Above
     } else if hi + margin < -tol {
         Stand::Below
-    } else if lo + margin >= -tol && hi - margin <= tol {
+    } else if lo - margin >= -tol && hi + margin <= tol {
         Stand::Within
     } else if 2.0 * reach <= tol {
         Stand::Short
@@ -4489,6 +4491,33 @@ mod tests {
             at(131.0 / 256.0)
         );
         assert!(!meets_plane_only_at_ends(&k, &c, q, n, tol));
+    }
+
+    /// #32030 review: a dip to -1.005 tol at x = 15 and a crossing at x = 25 (knots
+    /// `[0, 0, 0, 1, 2, 3, 4, 8, 8, 8]`, z / tol `[0, -1.005, -1.005, 1.005, 4, 4, 0]`). The
+    /// plane's point `q` only moves along the plane, so the answer is the same wherever it is:
+    /// with `q` a million away the rounding margin must count against a stretch being
+    /// within tol, not for it, or the first dip is read as an end stretch and the crossing is
+    /// lost.
+    #[test]
+    fn the_rounding_margin_never_hides_a_crossing_however_far_the_plane_point_is() {
+        let k = Kernel::default();
+        let tol = 4e-5;
+        let n = Vec3::new(0.0, 0.0, 1.0);
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 8.0, 8.0, 8.0];
+        let xs = [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 100.0];
+        let zs = [0.0, -1.005, -1.005, 1.005, 4.0, 4.0, 0.0];
+        let pts: Vec<(f64, f64, f64)> =
+            xs.iter().zip(zs).map(|(&x, z)| (x, 0.0, z * tol)).collect();
+        let c = quadratic(&pts, knots);
+        for q in [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0e3, 0.0),
+            Point3::new(0.0, 1.0e6, 0.0),
+            Point3::new(1.0e6, 1.0e6, 0.0),
+        ] {
+            assert!(!meets_plane_only_at_ends(&k, &c, q, n, tol), "q {q:?}");
+        }
     }
 
     /// #32030 review: knots stretched to `[0, 0, 0, 1, 2, 3, 4, 2^26, 2^26, 2^26]`, so the
