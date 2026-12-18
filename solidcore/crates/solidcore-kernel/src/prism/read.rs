@@ -433,7 +433,26 @@ pub fn planar_pieces(
     work: &mut usize,
     each_span: bool,
 ) -> Option<Vec<Seg2>> {
-    read_pieces(k, run, frame, tol, work, each_span, false)
+    read_pieces(k, run, frame, tol, [tol; 2], work, each_span, false)
+}
+
+/// As [`planar_pieces`] by span, for a sheet's edge: a line's end may be as far from its vertex
+/// as that vertex's own tolerance (`vertices`, in the order of the run's ends) where that is the
+/// wider. A boolean that merges two corners can leave the vertex farther from a line than the
+/// line's tolerance (SolidCraft #24025). Curves are read as by [`planar_pieces`].
+pub(super) fn sheet_pieces(
+    k: &Kernel,
+    run: &Run,
+    frame: &Frame,
+    tol: f64,
+    vertices: [f64; 2],
+    work: &mut usize,
+) -> Option<Vec<Seg2>> {
+    let ends = match run.curve.kind() {
+        CurveKind::Line(_) => vertices.map(|v| v.max(tol)),
+        _ => [tol; 2],
+    };
+    read_pieces(k, run, frame, tol, ends, work, true, false)
 }
 
 /// A line kind no longer than `tol`, which [`planar_pieces`] refuses, read as the line between
@@ -477,6 +496,7 @@ fn read_pieces(
     run: &Run,
     frame: &Frame,
     tol: f64,
+    ends: [f64; 2],
     work: &mut usize,
     each_span: bool,
     whole: bool,
@@ -497,8 +517,8 @@ fn read_pieces(
     let finite = |p: Point3| p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
     if !finite(a3)
         || !finite(b3)
-        || a3.distance(run.ends[0]) > tol
-        || b3.distance(run.ends[1]) > tol
+        || a3.distance(run.ends[0]) > ends[0]
+        || b3.distance(run.ends[1]) > ends[1]
     {
         return None;
     }
@@ -992,7 +1012,16 @@ fn read_curves(
     // A failed analytic certificate must leave work for the exact spline form.
     let allowance = *work / 2;
     let mut analytic_work = allowance;
-    let analytic = read_pieces(k, run, frame, tol, &mut analytic_work, false, true);
+    let analytic = read_pieces(
+        k,
+        run,
+        frame,
+        tol,
+        [tol; 2],
+        &mut analytic_work,
+        false,
+        true,
+    );
     *work -= allowance - analytic_work;
     if let Some(segs) = analytic {
         let native_spline = matches!(run.curve.kind(), CurveKind::BSpline(_));

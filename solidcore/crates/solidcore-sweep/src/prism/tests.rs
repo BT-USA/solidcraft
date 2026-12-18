@@ -29,7 +29,7 @@ use super::read::{
     arc_before_line, circular_boundary, planar_curves, planar_curves_within, planar_pieces,
     PlanarPiece, Run, NET_WORK,
 };
-use super::sheet::{parallel_faces, region_loops, sheet_regions, weld_lines};
+use super::sheet::{close_admitted, parallel_faces, region_loops, sheet_regions, weld_lines};
 use crate::boolean::api_brep::{boolean_2d, Boolean2dOutcome};
 use crate::curve::curve::{Curve, CurveKind};
 use crate::eval::Frame;
@@ -1653,6 +1653,56 @@ fn a_line_is_welded_no_further_than_its_own_tolerance() {
     let mut segs = segs.map(|(v, s)| (v, s, ()));
     weld_lines(&mut segs, &[None, Some(vertex)], &[1e-5, 1e-7]);
     assert_eq!((segs[0].1, segs[1].1), (line, up), "{segs:?}");
+}
+
+/// A corner whose line end lies beyond its own tolerance from the vertex closes between two
+/// lines, each moved within its tolerance, and is not read where it meets an arc out of the
+/// line's reach (SolidCraft #24025).
+#[test]
+fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
+    let line = Seg2::Line {
+        a: p(0.0, 0.0),
+        b: p(10.0, 0.0),
+    };
+    let vertex = Some((p(10.0 - 1.3e-5, 0.0), 2.8e-5));
+    let up = Seg2::Line {
+        a: p(10.0 - 1.8e-5, 0.0),
+        b: p(10.0, 10.0),
+    };
+    let mut segs = [(None, line, ()), (None, up, ())];
+    assert!(close_admitted(
+        &mut segs,
+        &[None, vertex],
+        &[1e-5; 2],
+        &[1.4e-5, 1e-5]
+    ));
+    let at = segs[0].1.end();
+    assert_eq!(segs[1].1.start(), at);
+    assert!(at.distance(line.end()) <= 1.4e-5 && at.distance(up.start()) <= 1e-5);
+    // too far apart for both tolerances
+    let mut segs = [(None, line, ()), (None, up, ())];
+    assert!(!close_admitted(
+        &mut segs,
+        &[None, vertex],
+        &[1e-5; 2],
+        &[1e-7, 1e-5]
+    ));
+    // an arc starting 8e-6 past the vertex, the line ending 2.5e-5 short of it
+    let arc = Seg2::Arc {
+        center: p(10.0 + 8e-6, 5.0),
+        radius: 5.0,
+        start: -FRAC_PI_2,
+        sweep: PI,
+    };
+    let vertex = Some((p(10.0 + 2.5e-5, 0.0), 2.8e-5));
+    let mut segs = [(None, line, ()), (None, arc, ())];
+    assert!(!close_admitted(
+        &mut segs,
+        &[None, vertex],
+        &[1e-5; 2],
+        &[1e-5; 2]
+    ));
+    assert_eq!(segs[0].1, line);
 }
 
 /// A join left open because the weld would move a line further than its tolerance does not

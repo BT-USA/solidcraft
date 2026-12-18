@@ -348,6 +348,54 @@ fn a_vertex_a_hair_beside_a_strip_edge_leaves_its_band_closed() {
     }
 }
 
+/// A bend band ending just inside a flange with slanted sides (SolidCraft #24025): the union
+/// merges the two corners at each end into one vertex farther from the band's end line than the
+/// line's tolerance. The outline still reads closed, and the band's ends stay within their edge's
+/// tolerance: the union raises it from 1e-5 to at most halfway between the corners, (1e-5 +
+/// inset) / 2, which is 1.5e-5 for the widest inset here.
+#[test]
+fn a_band_ending_just_inside_a_slanted_flange_unites_with_it() {
+    let flange = Region2 {
+        outer: Loop2 {
+            segs: {
+                let c = [v(0.0, 5.0), v(100.0, 5.0), v(100.2, 25.0), v(-0.2, 25.0)];
+                (0..4)
+                    .map(|i| Seg2::Line {
+                        a: c[i],
+                        b: c[(i + 1) % 4],
+                    })
+                    .collect()
+            },
+        },
+        holes: vec![],
+    };
+    for inset in [1e-5, 1.1e-5, 1.5e-5, 1.99e-5, 2e-5] {
+        let band = rectangle(v(inset, 0.0), v(100.0 - inset, 5.0));
+        for (a, b) in [(&flange, &band), (&band, &flange)] {
+            let out = planar_regions_boolean(
+                std::slice::from_ref(a),
+                std::slice::from_ref(b),
+                BooleanOp::Union,
+                1e-7,
+            )
+            .unwrap_or_else(|e| panic!("inset {inset:e}: {e}"));
+            assert_eq!(out.len(), 1, "inset {inset:e}: {out:?}");
+            assert!(out[0].holes.is_empty(), "inset {inset:e}: {out:?}");
+            assert!(closed(&out[0].outer, 1e-7), "inset {inset:e}: {out:?}");
+            for x in [inset, 100.0 - inset] {
+                let ends = out[0].outer.segs.iter().filter(|s| {
+                    let (p, q) = (start(s), end(s));
+                    (p.x - q.x).abs() < 0.01
+                        && p.y.min(q.y) < 1.0
+                        && (p.x - x).abs() <= 1.5e-5 + 1e-12
+                        && (q.x - x).abs() <= 1.5e-5 + 1e-12
+                });
+                assert_eq!(ends.count(), 1, "inset {inset:e} end {x}: {out:?}");
+            }
+        }
+    }
+}
+
 /// The flange outline of SolidCraft's `a_cut_passing_a_hair_off_a_flange_corner_builds`, and
 /// its corner V = (left, top) the cuts below pass near.
 fn flange_outline() -> ([Vec2; 4], Vec2) {
