@@ -339,22 +339,14 @@ pub fn hull_gap_bound(
         // so the direction the curve runs does not decide which part of it is left loose.
         let (mut level, mut halved, mut reached) = (vec![first], 0, enough);
         while !level.is_empty() {
-            let mut beyond = false;
+            // A point past a cone's apex has no distance. Its piece's hull has no bound either,
+            // so it is halved and the rest of it is still searched.
             for end in level.iter().flat_map(|p| [p.first(), p.last()]).flatten() {
-                match on.at(point(*end)) {
-                    Some(d) => reached = reached.max(d),
-                    None => beyond = true,
-                }
+                reached = reached.max(on.at(point(*end)).unwrap_or(0.0));
             }
             // Past `over` the caller's limit is broken whatever the bound would come to.
             if reached > over {
                 return Some(reached);
-            }
-            // A point of the curve past a cone's apex: no bound for it, but the other pieces
-            // may still be past `over`.
-            if beyond {
-                unknown = true;
-                break;
             }
             let last = halved + level.len() > PIECES;
             let mut next = Vec::new();
@@ -532,6 +524,34 @@ mod tests {
                 points: &points,
             };
             let bound = hull_gap_bound(&cone, &spline, [0.0, 2.0], [0.658125, 2.0 / 3.0]);
+            assert!(bound.is_some_and(|b| b > 2.0 / 3.0), "{bound:?}");
+            points.reverse();
+        }
+    }
+
+    #[test]
+    fn a_curve_starting_past_a_cones_apex_is_still_searched_past_it() {
+        let cone = HullSurface::Round {
+            origin: v(0.0, 0.0, 0.0),
+            x: v(1.0, 0.0, 0.0),
+            y: v(0.0, 1.0, 0.0),
+            radius: 1.0,
+            half_angle: Some(std::f64::consts::FRAC_PI_4),
+        };
+        let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let a = 2.32 * std::f64::consts::SQRT_2;
+        let mut points = [
+            [0.003, 0.0, -1.001, 1.0],
+            [4.0 + a, 0.0, 3.0, 1.0],
+            [8.0 - a, 0.0, 7.0, 1.0],
+            [12.0, 0.0, 11.0, 1.0],
+        ];
+        for _ in 0..2 {
+            let spline = HullCurve::Spline {
+                knots: &knots,
+                points: &points,
+            };
+            let bound = hull_gap_bound(&cone, &spline, [0.0, 1.0], [0.664_212_416, 2.0 / 3.0]);
             assert!(bound.is_some_and(|b| b > 2.0 / 3.0), "{bound:?}");
             points.reverse();
         }
