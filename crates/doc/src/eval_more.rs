@@ -2196,8 +2196,6 @@ pub(super) fn sheet_eval(
             // The feature's place in the timeline: where two features' reliefs meet at a corner,
             // the later one's is cut.
             let order = doc.feature_index(f.id).unwrap_or(usize::MAX);
-            // Whether any flange of the feature leans (checked for a wall it runs through below).
-            let leans = picks.iter().any(|(_, runs)| runs.iter().any(|&(_, _, _, angle, _)| (angle - std::f64::consts::FRAC_PI_2).abs() > 1e-9));
             let mut made = Vec::with_capacity(picks.len());
             let mut square = Vec::with_capacity(picks.len());
             // The feature's own values are checked before any end drops them: a value no end uses
@@ -2325,11 +2323,16 @@ pub(super) fn sheet_eval(
             tag_panels(&mut sk, Some(&before), n0, f.id, PanelsBy::Bends(&[], offset.abs()));
             // A flange that runs into another part of the same sheet still builds, as it always
             // has; the user is told which panels it passes through (#28885).
-            // Only a flange that leans is checked: laying the sheet out for the panels' solids is
-            // one more flat per flange, and a right-angle flange does not keep the count at one
-            // (`a_flange_lays_its_sheet_out_once`). A right-angle flange through a wall stays silent.
+            // Only a flange that leans is checked, each by its own angle: laying the sheet out for
+            // the panels' solids is one more flat, and a right-angle flange does not keep the
+            // count at one (`a_flange_lays_its_sheet_out_once`). A right-angle flange through a
+            // wall stays silent. The check only informs: if it cannot be made, the flange
+            // builds without the warning.
             let mut told: Vec<String> = Vec::new();
-            let through = if leans { sk.panels_through_others(&made)? } else { Vec::new() };
+            let through = sk.panels_through_others(&made).unwrap_or_else(|e| {
+                log::debug!("{}: no run-through check ({e})", f.name);
+                Vec::new()
+            });
             for (_, other) in through {
                 // The feature a panel key starts with (`F3/...`), by its name; else the key itself.
                 let owner = |index: usize| {

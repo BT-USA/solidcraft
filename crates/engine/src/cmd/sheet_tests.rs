@@ -15073,6 +15073,21 @@ fn a_right_angle_flange_through_a_wall_stays_silent() {
     assert_eq!(tray_with_a_slant(&mut s, json!({"flip": true, "angle": "90 deg"})), None);
 }
 
+/// Each flange of a feature is judged by its own angle (#28885): a right-angle stretch that passes
+/// through the walls says nothing beside a leaning stretch that is clear of them, and a leaning
+/// stretch that passes through them still warns beside a right-angle one.
+#[test]
+fn each_flange_of_a_feature_is_judged_by_its_own_angle() {
+    let stretches = |parts: Value| json!({"flip": true, "edges": [{"point": [90, 0, -24.4], "segments": parts}]});
+    let mut s = Session::default();
+    let mixed = json!([{"from": 0.0, "to": 0.3, "angle": "90 deg"}, {"from": 0.3, "to": 0.7, "angle": "45 deg"}, {"from": 0.7, "to": 1.0, "angle": "90 deg"}]);
+    assert_eq!(tray_with_a_slant(&mut s, stretches(mixed)), None);
+    let mut s = Session::default();
+    let leaning_at_an_end = json!([{"from": 0.0, "to": 0.5, "angle": "45 deg"}, {"from": 0.5, "to": 1.0, "angle": "90 deg"}]);
+    let warning = tray_with_a_slant(&mut s, stretches(leaning_at_an_end)).unwrap_or_default();
+    assert!(warning.contains("Slant") && warning.contains("Ends"), "{warning}");
+}
+
 #[test]
 fn a_flange_that_only_touches_a_wall_builds_with_no_warning() {
     // Set back by the thickness at both ends, the slant stops on the walls' inner faces.

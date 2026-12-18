@@ -746,13 +746,25 @@ impl SurfaceSheet {
             return Ok(Vec::new());
         }
         let made: Vec<usize> = joints.iter().filter_map(|&joint| self.sheet.joints.get(joint).map(|joint| joint.b.panel)).collect();
+        // Only a flange that leans is checked (a right-angle one stays as it was): its own angle
+        // decides, so a right-angle flange beside a leaning one is not. All made panels still
+        // count as the feature's own, whichever are checked.
+        let leaning: Vec<usize> = joints
+            .iter()
+            .filter_map(|&joint| self.sheet.joints.get(joint))
+            .filter(|joint| match &joint.kind {
+                solidcraft_feature_sheet_metal::JointKind::Bend(bend) => (bend.angle.abs() - std::f64::consts::FRAC_PI_2).abs() > 1e-9,
+                _ => false,
+            })
+            .map(|joint| joint.b.panel)
+            .collect();
         let planar = |index: usize| matches!(self.sheet.panels.get(index).map(|panel| &panel.surface), Some(Surface::Plane));
         let others: Vec<usize> = (0..self.sheet.panels.len()).filter(|&index| planar(index) && !made.contains(&index)).collect();
         // Each made panel with the other panels it could pass through: not the one it bends
         // from, which it meets along its bend. Without a pair the sheet is not laid out at all.
         let pairs: Vec<(usize, Vec<usize>)> = made
             .iter()
-            .filter(|&&panel| planar(panel))
+            .filter(|&&panel| planar(panel) && leaning.contains(&panel))
             .map(|&panel| {
                 let parent = self.sheet.joints.iter().find(|joint| joint.b.panel == panel && joint.a.panel != panel).map(|joint| joint.a.panel);
                 (panel, others.iter().copied().filter(|&other| Some(other) != parent).collect())
@@ -7416,7 +7428,10 @@ const FLANGE_THROUGH: [&str; 3] = ["the flange \"", "\" runs through \"", "\" of
 /// The warning of an edge flange `flange` that runs through `other`, a part of the same sheet.
 pub(crate) fn flange_through_warning(flange: &str, other: &str) -> String {
     let [head, middle, tail] = FLANGE_THROUGH;
-    format!("{head}{flange}{middle}{other}{tail}")
+    // A straight quote in a name would end it early when the text is read back; the typographic
+    // one shows the same name and cannot be mistaken for the text around it.
+    let plain = |name: &str| name.replace('"', "\u{201d}");
+    format!("{head}{}{middle}{}{tail}", plain(flange), plain(other))
 }
 
 /// A flange's run-through warning ([`flange_through_warning`]) read back from its text: the text
@@ -7428,4 +7443,21 @@ pub fn flange_through_parts(text: &str) -> Option<(&str, &str, &str, &str)> {
     let (rest, other) = start.rsplit_once(middle)?;
     let (before, flange) = rest.rsplit_once(head)?;
     Some((before, flange, other, after))
+}
+
+#[cfg(test)]
+mod flange_through_tests {
+    use super::{flange_through_parts, flange_through_warning};
+
+    #[test]
+    fn a_name_with_quotes_is_read_back_whole() {
+        // A name may hold what the text around it is made of (#28885).
+        let text = flange_through_warning("Lip \"A\" of the same sheet", "Side \"runs through\" wall");
+        let (before, flange, other, after) = flange_through_parts(&text).expect("the warning is read back");
+        assert_eq!((before, after), ("", ""));
+        assert_eq!(flange, "Lip \u{201d}A\u{201d} of the same sheet");
+        assert_eq!(other, "Side \u{201d}runs through\u{201d} wall");
+        let plain = flange_through_warning("Rim", "Back wall");
+        assert_eq!(flange_through_parts(&format!("note; {plain}; later")), Some(("note; ", "Rim", "Back wall", "; later")));
+    }
 }
