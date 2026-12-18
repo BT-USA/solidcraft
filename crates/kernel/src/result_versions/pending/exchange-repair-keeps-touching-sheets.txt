@@ -1,0 +1,1 @@
+exchange: Convert Mesh with Repair keeps both sheets where a mesh touches itself along an edge instead of dropping one, which could build a solid of the wrong volume (#33929)

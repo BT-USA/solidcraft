@@ -5258,3 +5258,206 @@ fn zz_real_file() {
         Err(e) => eprintln!("  error {e:?} took {took:.2?}"),
     }
 }
+
+/// The outside of the 10 mm cubes at `cells` as one mesh, each square cut on its first diagonal
+/// or, with `flip`, on its other one (#33929's shapes).
+fn cubes(cells: &[[i32; 3]], flip: bool) -> (Vec<V3>, Vec<Tri>) {
+    let (mut points, mut triangles) = (Vec::new(), Vec::new());
+    for cell in cells {
+        for (axis, side) in [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)] {
+            let mut beside = *cell;
+            beside[axis] += if side == 1 { 1 } else { -1 };
+            if cells.contains(&beside) {
+                continue;
+            }
+            let mut square = [[0, 0], [1, 0], [1, 1], [0, 1]].map(|[a, b]| {
+                let mut at = *cell;
+                at[axis] += side;
+                at[(axis + 1) % 3] += a;
+                at[(axis + 2) % 3] += b;
+                at.map(|x| f64::from(x) * 10.0)
+            });
+            if side == 0 {
+                square.reverse();
+            }
+            let n = points.len() as u32;
+            points.extend(square);
+            let halves = if flip {
+                [[0, 1, 3], [1, 2, 3]]
+            } else {
+                [[0, 1, 2], [0, 2, 3]]
+            };
+            triangles.extend(halves.map(|t| t.map(|i| n + i)));
+        }
+    }
+    (points, triangles)
+}
+
+/// Five cubes in one shell that touches itself along one edge, and seven along two edges in line.
+const PINCH: [[i32; 3]; 5] = [[0, 0, 0], [1, 1, 0], [0, 0, 1], [0, 1, 1], [1, 1, 1]];
+const LONG_PINCH: [[i32; 3]; 7] = [
+    [0, 0, 0],
+    [1, 1, 0],
+    [0, 0, 1],
+    [1, 1, 1],
+    [0, 0, 2],
+    [0, 1, 2],
+    [1, 1, 2],
+];
+
+/// Every facet given is still there, nothing was added, and the volume is the shape's.
+fn assert_kept(r: &Repaired, points: &[V3], triangles: &[Tri], want: f64, case: &str) {
+    for t in triangles {
+        let corners = t.map(|i| points[i as usize]);
+        assert!(
+            has_facet(r, corners),
+            "{case}: lost {corners:?}: {:?}",
+            r.report
+        );
+    }
+    assert_eq!(
+        r.mesh.triangles.len(),
+        triangles.len(),
+        "{case}: {:?}",
+        r.report
+    );
+    let got = volume(&r.mesh.positions, &r.mesh.triangles);
+    assert!(
+        (got - want).abs() < 1e-6,
+        "{case}: volume {got}, want {want}: {:?}",
+        r.report
+    );
+}
+
+#[test]
+fn an_edge_where_the_surface_touches_itself_keeps_both_sheets() {
+    for flip in [true, false] {
+        for (cells, want) in [(&PINCH[..], 5000.0), (&LONG_PINCH[..], 7000.0)] {
+            let (points, triangles) = cubes(cells, flip);
+            let r = repair(&points, &triangles, NEVER).unwrap();
+            assert_kept(
+                &r,
+                &points,
+                &triangles,
+                want,
+                &format!("{} cubes, flip {flip}", cells.len()),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_hole_away_from_an_edge_the_surface_touches_itself_along_is_filled() {
+    for flip in [true, false] {
+        let (points, triangles) = cubes(&PINCH, flip);
+        let mut holed = triangles.clone();
+        let roof = holed
+            .iter()
+            .position(|t| t.iter().all(|i| points[*i as usize][2] == 20.0))
+            .unwrap();
+        holed.remove(roof);
+        let r = repair(&points, &holed, NEVER).unwrap();
+        assert_kept(&r, &points, &triangles, 5000.0, &format!("flip {flip}"));
+    }
+}
+
+#[test]
+fn open_flaps_on_a_good_edge_still_go() {
+    for flaps in [1, 2] {
+        let (mut points, mut triangles) = cuboid([0.0; 3], [10.0, 10.0, 10.0]);
+        points.extend([[5.0, -5.0, 15.0], [5.0, 5.0, 15.0]]);
+        // Up from the top front edge, one flap each way along it.
+        triangles.extend([[4, 5, 8], [5, 4, 9]].into_iter().take(flaps));
+        assert_solid(&repaired(&points, &triangles), 1000.0, 1e-9);
+    }
+}
+
+#[test]
+fn open_flaps_cut_into_more_facets_are_not_kept() {
+    let (mut points, mut triangles) = cuboid([0.0; 3], [10.0, 10.0, 10.0]);
+    points.extend([
+        [5.0, -5.0, 15.0],
+        [5.0, 5.0, 15.0],
+        [5.0, -2.0, 12.0],
+        [5.0, 2.0, 12.0],
+    ]);
+    // The two flaps again, each as three facets round a point of its own.
+    triangles.extend([[4, 5, 10], [5, 8, 10], [8, 4, 10]]);
+    triangles.extend([[5, 4, 11], [4, 9, 11], [9, 5, 11]]);
+    // Step 3 takes them off the edge as it takes any flap; their other facets keep the repair
+    // from closing, so the mesh is refused, and no fill makes material of them.
+    let r = repair(&points, &triangles, NEVER).unwrap();
+    assert_eq!(r.report.facets_unhooked, 2, "{:?}", r.report);
+    assert!(
+        !r.report.closed() && !r.report.only_pinched(),
+        "{:?}",
+        r.report
+    );
+}
+
+#[test]
+fn facets_within_the_tolerance_of_one_another_do_not_touch_along_an_edge() {
+    for (off, apart) in [(0.005, false), (0.05, true)] {
+        let points = [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 10.0],
+            [1.0, 0.0, 0.0],
+            [10.0, off, 0.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+        ];
+        let tris = [[0, 1, 2], [1, 0, 3], [0, 1, 4], [1, 0, 5]];
+        assert_eq!(
+            touches_itself(&points, &tris, (0, 1), &[0, 1, 2, 3]),
+            apart,
+            "{off}"
+        );
+    }
+}
+
+#[test]
+fn a_wall_given_by_both_boxes_on_other_diagonals_still_goes() {
+    let (mut points, mut triangles) = cubes(&[[0, 0, 0]], false);
+    let (more, other) = cubes(&[[1, 0, 0]], false);
+    let n = points.len() as u32;
+    points.extend(more);
+    triangles.extend(other.iter().map(|t| t.map(|i| i + n)));
+    let r = repair(&points, &triangles, NEVER).unwrap();
+    assert!(r.report.closed(), "{:?}", r.report);
+    assert_eq!(r.report.facets_doubled, 0, "{:?}", r.report);
+    let got = volume(&r.mesh.positions, &r.mesh.triangles);
+    assert!((got - 2000.0).abs() < 1e-6, "volume {got}: {:?}", r.report);
+}
+
+#[test]
+fn a_mesh_that_touches_itself_given_inside_out_is_turned_out() {
+    let (points, mut triangles) = cubes(&PINCH, true);
+    for t in &mut triangles {
+        t.swap(1, 2);
+    }
+    let r = repair(&points, &triangles, NEVER).unwrap();
+    assert!(r.report.only_pinched(), "{:?}", r.report);
+    assert_kept(&r, &points, &triangles, 5000.0, "inside out");
+}
+
+#[test]
+fn a_small_cavity_in_a_mesh_that_touches_itself_stays_a_cavity() {
+    let (mut points, mut triangles) = cubes(&PINCH, false);
+    let n = points.len() as u32;
+    // A void given looking in, one edge of it shorter than the weld's tolerance.
+    points.extend([
+        [2.0, 2.0, 2.0],
+        [2.0005, 2.0, 2.0],
+        [2.0, 8.0, 2.0],
+        [2.0, 2.0, 8.0],
+    ]);
+    triangles.extend([[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]].map(|t| t.map(|i| n + i)));
+    let r = repair(&points, &triangles, NEVER).unwrap();
+    assert!(r.report.only_pinched(), "{:?}", r.report);
+    let got = volume(&r.mesh.positions, &r.mesh.triangles);
+    assert!(
+        (got - 4999.997).abs() < 1e-6,
+        "volume {got}: {:?}",
+        r.report
+    );
+}

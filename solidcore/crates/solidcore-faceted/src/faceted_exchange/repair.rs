@@ -138,6 +138,9 @@ pub struct RepairReport {
     pub open_edges: usize,
     /// Edges that still have more than two triangles.
     pub crowded_edges: usize,
+    /// Those of [`Self::crowded_edges`] where the surface only touches itself: four triangles,
+    /// two each way, turning about the edge by turns ([`touches_itself`]).
+    pub pinched_edges: usize,
     /// Holes left open as the rim of a part flat to within the rounding of its coordinates,
     /// which filling would give a back of the same shape. Whether such a part encloses anything
     /// cannot be told from its coordinates, so it is kept, open (not taken out as debris), and
@@ -153,6 +156,13 @@ impl RepairReport {
     /// Whether the repaired mesh is closed: every edge has two triangles.
     pub fn closed(&self) -> bool {
         self.open_edges == 0 && self.crowded_edges == 0
+    }
+
+    /// Whether the mesh is not [`Self::closed`] only because the surface touches itself along
+    /// some edges: no edge is open, and every crowded edge is a pinched one.
+    #[must_use]
+    pub fn only_pinched(&self) -> bool {
+        self.open_edges == 0 && self.pinched_edges > 0 && self.pinched_edges == self.crowded_edges
     }
 }
 
@@ -256,8 +266,17 @@ pub fn repair(
     if !repaired.report.closed()
         && (repaired.report.facets_unhooked > 0 || repaired.report.crowded_edges > 0)
     {
-        repaired.report.shells_sharing_edges =
-            shells_sharing_edges(positions, triangles, cancelled)?;
+        // Where only touching edges are left, the mesh to be converted is asked (its holes are
+        // filled); else the mesh as given.
+        repaired.report.shells_sharing_edges = if repaired.report.only_pinched() {
+            shells_sharing_edges(
+                &repaired.mesh.positions,
+                &repaired.mesh.triangles,
+                cancelled,
+            )?
+        } else {
+            shells_sharing_edges(positions, triangles, cancelled)?
+        };
     }
     Ok(repaired)
 }
@@ -335,7 +354,11 @@ fn keep_whole(
     // Turning facets leaves each edge and how many facets use it as it was: the uses read here
     // are the report's too.
     let uses = edge_uses(&mesh.triangles);
-    if uses.values().all(|n| *n == 2) {
+    let open = uses.values().filter(|n| **n == 1).count();
+    let crowded = uses.values().filter(|n| **n > 2).count();
+    // Edges where the surface only touches itself leave the mesh a boundary all the same: a
+    // shell held out is weighed with what is round it.
+    if open == 0 && crowded == pinched_edges(&mesh.positions, &mesh.triangles) {
         by_nesting(
             &mesh.positions,
             &mut mesh.triangles,
@@ -347,8 +370,9 @@ fn keep_whole(
         by_nesting(&mesh.positions, held, &held_given, &[], cancelled)?;
     }
     // The report of the mesh as it comes back.
-    report.open_edges = uses.values().filter(|n| **n == 1).count();
-    report.crowded_edges = uses.values().filter(|n| **n > 2).count();
+    report.open_edges = open;
+    report.crowded_edges = crowded;
+    report.pinched_edges = pinched_edges(&mesh.positions, &mesh.triangles);
     report.triangles_after = mesh.triangles.len();
     Ok(Repaired { mesh, report })
 }
@@ -574,13 +598,14 @@ fn attempt(
     let uses = edge_uses(&tris);
     report.open_edges = uses.values().filter(|n| **n == 1).count();
     report.crowded_edges = uses.values().filter(|n| **n > 2).count();
+    report.pinched_edges = pinched_edges(&points, &tris);
     // The facets as given are followed through the splits and moves as they were made (a facet
     // the passes folded away may have a piece left).
     let given = Given {
         facets: given_turn,
         splits: pieces,
     };
-    if report.closed() {
+    if report.closed() || report.only_pinched() {
         by_nesting(&points, &mut tris, &given.facets, &given.splits, cancelled)?;
     }
     let mesh = Mesh {
@@ -917,8 +942,13 @@ fn untangle(
         })
         .collect();
     let score = |f: usize| scored.get(&f).copied().unwrap_or((0, None));
+    // Edges where the surface touches itself keep all their facets.
+    let kept_whole = pinches(points, tris, &on);
     let mut gone: BTreeSet<usize> = BTreeSet::new();
     for (&(a, b), facets) in &on {
+        if kept_whole.contains(&(a, b)) {
+            continue;
+        }
         let live: Vec<usize> = facets
             .iter()
             .copied()
@@ -989,6 +1019,126 @@ fn untangle(
         keep
     });
     Ok(gone.len())
+}
+
+/// Whether the surface only touches itself along the edge `a`-`b` of `facets`: four facets, two
+/// each way, in four different half-planes from the edge (none within [`SAME_CORNER`] of
+/// another), their ways alternating as they turn about it. That is the boundary of two wedges of
+/// material that meet in the edge alone; a fin, a doubled wall or a sheet through a sheet is not.
+fn touches_itself(points: &[V3], tris: &[Tri], (a, b): (u32, u32), facets: &[usize]) -> bool {
+    if facets.len() != 4 {
+        return false;
+    }
+    let point = |i: u32| points.get(i as usize).copied();
+    let (Some(from), Some(to)) = (point(a), point(b)) else {
+        return false;
+    };
+    let Some(axis) = unit(sub(to, from)) else {
+        return false;
+    };
+    // Each facet's third corner from the edge's line, at a right angle to it, and its way.
+    let mut arms: Vec<(V3, bool)> = Vec::with_capacity(4);
+    for t in facets.iter().filter_map(|f| tris.get(*f)) {
+        let Some(third) = t
+            .iter()
+            .find(|c| **c != a && **c != b)
+            .and_then(|c| point(*c))
+        else {
+            return false;
+        };
+        let off = sub(third, from);
+        let along = dot(off, axis);
+        let arm = sub(off, axis.map(|x| x * along));
+        if dot(arm, arm) <= SAME_CORNER * SAME_CORNER {
+            return false;
+        }
+        arms.push((arm, sides(*t).contains(&(a, b))));
+    }
+    if arms.len() != 4 || arms.iter().filter(|(_, forth)| *forth).count() != 2 {
+        return false;
+    }
+    for (i, (p, _)) in arms.iter().enumerate() {
+        for (q, _) in arms.iter().skip(i + 1) {
+            let apart = cross(*p, *q);
+            // Within the tolerance from either one's half-plane: the nearer of the two distances.
+            let near = SAME_CORNER * SAME_CORNER * dot(*p, *p).max(dot(*q, *q));
+            if dot(*p, *q) > 0.0 && dot(apart, apart) <= near {
+                return false;
+            }
+        }
+    }
+    let Some(first) = arms.first().and_then(|(p, _)| unit(*p)) else {
+        return false;
+    };
+    let square = cross(axis, first);
+    let mut turned: Vec<(f64, bool)> = arms
+        .iter()
+        .map(|(p, forth)| (det::atan2(dot(*p, square), dot(*p, first)), *forth))
+        .collect();
+    turned.sort_by(|(x, _), (y, _)| x.total_cmp(y));
+    turned
+        .iter()
+        .zip(turned.iter().skip(1))
+        .all(|((_, x), (_, y))| x != y)
+}
+
+/// The edges of `tris` that [`untangle`] leaves as they are: those of each run of crowded edges
+/// (joined at their corners) where the surface touches itself at every one, and no open edge
+/// reaches a corner of the run. The rim of a flap standing on the run does, however the flap is
+/// cut into facets; a hole elsewhere in the mesh says nothing about it and is filled afterwards.
+fn pinches(
+    points: &[V3],
+    tris: &[Tri],
+    on: &BTreeMap<(u32, u32), Vec<usize>>,
+) -> BTreeSet<(u32, u32)> {
+    let crowded: Vec<((u32, u32), &[usize])> = on
+        .iter()
+        .filter(|(_, facets)| facets.len() > 2)
+        .map(|(edge, facets)| (*edge, facets.as_slice()))
+        .collect();
+    let mut run: Vec<usize> = (0..crowded.len()).collect();
+    let mut at: HashMap<u32, usize> = HashMap::new();
+    for (i, ((a, b), _)) in crowded.iter().enumerate() {
+        for corner in [*a, *b] {
+            let other = *at.entry(corner).or_insert(i);
+            let (x, y) = (root(&mut run, i), root(&mut run, other));
+            if let Some(slot) = run.get_mut(x) {
+                *slot = y;
+            }
+        }
+    }
+    let open: BTreeSet<u32> = on
+        .iter()
+        .filter(|(_, facets)| facets.len() == 1)
+        .flat_map(|((a, b), _)| [*a, *b])
+        .collect();
+    let spoiled: BTreeSet<usize> = crowded
+        .iter()
+        .enumerate()
+        .filter(|(_, ((a, b), facets))| {
+            open.contains(a) || open.contains(b) || !touches_itself(points, tris, (*a, *b), facets)
+        })
+        .map(|(i, _)| root(&mut run, i))
+        .collect();
+    crowded
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !spoiled.contains(&root(&mut run, *i)))
+        .map(|(_, (edge, _))| *edge)
+        .collect()
+}
+
+/// The edges of `tris` where the surface only touches itself ([`touches_itself`]).
+fn pinched_edges(points: &[V3], tris: &[Tri]) -> usize {
+    let mut on: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+    for (index, t) in tris.iter().enumerate() {
+        for (a, b) in sides(*t) {
+            on.entry(key(a, b)).or_default().push(index);
+        }
+    }
+    on.iter()
+        .filter(|(edge, facets)| touches_itself(points, tris, **edge, facets))
+        .count()
 }
 
 /// Containment checks [`by_ears`] makes between two checks for Cancel (a power of two).
@@ -2837,6 +2987,40 @@ fn remove_debris(points: &[V3], tris: &mut Vec<Tri>, keep: &BTreeSet<u32>) -> us
     debris.len()
 }
 
+/// Each piece with an edge where it touches itself turned to look out, by the sign of the volume
+/// it encloses: [`difference::orient`] takes such an edge for a break in the sheet and leaves the
+/// way round it was given.
+fn turn_pinched_out(points: &[V3], tris: &mut [Tri], shells: &BTreeMap<usize, Vec<usize>>) {
+    let uses = edge_uses(tris);
+    for members in shells.values() {
+        let mine = || members.iter().filter_map(|i| tris.get(*i));
+        if !mine().any(|t| {
+            sides(*t)
+                .iter()
+                .any(|(a, b)| uses.get(&key(*a, *b)).is_some_and(|n| *n > 2))
+        }) {
+            continue;
+        }
+        let at = |i: u32| points.get(i as usize).copied().unwrap_or([0.0; 3]);
+        let Some(origin) = mine().next().map(|t| at(t[0])) else {
+            continue;
+        };
+        let volume: f64 = mine()
+            .map(|t| {
+                let [p, q, r] = t.map(|i| sub(at(i), origin));
+                dot(p, cross(q, r))
+            })
+            .sum();
+        if volume < 0.0 {
+            for i in members {
+                if let Some(t) = tris.get_mut(*i) {
+                    t.swap(1, 2);
+                }
+            }
+        }
+    }
+}
+
 /// Each closed edge-connected shell of `tris` turned by where it lies and how it was given
 /// (`given`: the facets as given, over the same corners): a shell inside no other looks out of
 /// its material; a shell inside others given looking out stays so, as a solid given inside
@@ -2875,6 +3059,7 @@ fn by_nesting(
     for (i, of) in piece.iter().enumerate() {
         shells.entry(*of).or_default().push(i);
     }
+    turn_pinched_out(points, tris, &shells);
     // Turning and grouping the facets is not charged: a cancel asked for meanwhile is seen here,
     // before a mesh of one shell returns as done.
     if cancelled() {

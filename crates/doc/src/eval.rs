@@ -32712,25 +32712,32 @@ fn repair_mesh(positions: &[Vec3], triangles: &[[u32; 3]]) -> Result<solidcraft_
             DocError::Invalid(error.to_string())
         }
     })?;
-    let report = &repaired.report;
-    if !report.closed() {
-        if report.shells_sharing_edges {
-            return Err(DocError::Invalid(
-                "mesh repair could not close the mesh: closed shells appear to share edges; separate the shells before converting".into(),
-            ));
-        }
-        // A lone sheet is said to be one: it is no damage the repair failed at.
-        let sheets = match report.sheets_left_open {
-            0 => String::new(),
-            1 => "; one of its holes is the rim of a part flat to within rounding, which may be a lone sheet or a solid too thin to tell, so it was not closed".to_string(),
-            n => format!("; {n} of its holes are the rims of parts flat to within rounding, which may be lone sheets or solids too thin to tell, so they were not closed"),
-        };
-        return Err(DocError::Invalid(format!(
-            "mesh repair could not close the mesh: {} open edges and {} edges of more than two triangles are left{sheets}",
-            report.open_edges, report.crowded_edges
-        )));
+    // A mesh whose only fault is that its surface touches itself along some edges goes on:
+    // [`repaired_mesh`] says which method takes it.
+    if !repaired.report.closed() && (repaired.report.shells_sharing_edges || !repaired.report.only_pinched()) {
+        return Err(unrepaired(&repaired.report));
     }
     Ok(repaired)
+}
+
+/// Why a repair that left the mesh unclosed is refused.
+#[cfg(feature = "mesh-convert")]
+fn unrepaired(report: &solidcraft_kernel::api::mesh_fit::MeshRepairReport) -> DocError {
+    if report.shells_sharing_edges {
+        return DocError::Invalid(
+            "mesh repair could not close the mesh: closed shells appear to share edges; separate the shells before converting".into(),
+        );
+    }
+    // A lone sheet is said to be one: it is no damage the repair failed at.
+    let sheets = match report.sheets_left_open {
+        0 => String::new(),
+        1 => "; one of its holes is the rim of a part flat to within rounding, which may be a lone sheet or a solid too thin to tell, so it was not closed".to_string(),
+        n => format!("; {n} of its holes are the rims of parts flat to within rounding, which may be lone sheets or solids too thin to tell, so they were not closed"),
+    };
+    DocError::Invalid(format!(
+        "mesh repair could not close the mesh: {} open edges and {} edges of more than two triangles are left{sheets}",
+        report.open_edges, report.crowded_edges
+    ))
 }
 
 #[cfg(all(test, feature = "mesh-convert"))]
@@ -32780,16 +32787,20 @@ mod repair_mesh_tests {
     }
 }
 
-/// The mesh Convert Mesh converts with the Repair option: the repaired one.
+/// The mesh Convert Mesh converts with the Repair option: the repaired one. One that still
+/// touches itself along an edge is taken by the Reconstruct method only, as without Repair.
 #[cfg(feature = "mesh-convert")]
-fn repaired_mesh(positions: &[Vec3], triangles: &[[u32; 3]]) -> Result<(Vec<Vec3>, Vec<[u32; 3]>)> {
-    let solidcraft_feature_mesh_fit::ops::mesh::MeshRepair { positions, triangles, .. } = repair_mesh(positions, triangles)?;
+fn repaired_mesh(positions: &[Vec3], triangles: &[[u32; 3]], method: crate::MeshConvertMethod) -> Result<(Vec<Vec3>, Vec<[u32; 3]>)> {
+    let solidcraft_feature_mesh_fit::ops::mesh::MeshRepair { positions, triangles, report } = repair_mesh(positions, triangles)?;
+    if !report.closed() && !matches!(method, crate::MeshConvertMethod::Reconstruct) {
+        return Err(unrepaired(&report));
+    }
     Ok((positions, triangles))
 }
 
 /// A build without `mesh-convert` (the kernel stub build) has no mesh repair.
 #[cfg(not(feature = "mesh-convert"))]
-fn repaired_mesh(_: &[Vec3], _: &[[u32; 3]]) -> Result<(Vec<Vec3>, Vec<[u32; 3]>)> {
+fn repaired_mesh(_: &[Vec3], _: &[[u32; 3]], _: crate::MeshConvertMethod) -> Result<(Vec<Vec3>, Vec<[u32; 3]>)> {
     Err(DocError::Invalid("Convert Mesh's Repair option is not available in this build".into()))
 }
 
@@ -35414,7 +35425,7 @@ fn eval_feature_kind(
             }
             let (positions, triangles) = source.body.triangle_mesh().ok_or_else(|| DocError::Invalid("select a mesh body".into()))?;
             // Repair first, when asked, then convert the repaired mesh by either method.
-            let repaired = if *repair { Some(repaired_mesh(positions, triangles)?) } else { None };
+            let repaired = if *repair { Some(repaired_mesh(positions, triangles, *method)?) } else { None };
             let (positions, triangles) = match &repaired {
                 Some((positions, triangles)) => (positions.as_slice(), triangles.as_slice()),
                 None => (positions, triangles),

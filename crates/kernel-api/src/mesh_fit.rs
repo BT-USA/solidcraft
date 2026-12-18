@@ -64,6 +64,9 @@ pub struct MeshRepairReport {
     pub open_edges: usize,
     /// Edges that still have more than two triangles.
     pub crowded_edges: usize,
+    /// Those of [`Self::crowded_edges`] where the surface only touches itself: two sheets of it
+    /// meet in the edge and do not cross.
+    pub pinched_edges: usize,
     /// Holes left open as the rim of a part flat to within the rounding of its coordinates, which
     /// may be a lone sheet or a solid too thin to tell.
     pub sheets_left_open: usize,
@@ -77,6 +80,13 @@ impl MeshRepairReport {
     #[must_use]
     pub fn closed(&self) -> bool {
         self.open_edges == 0 && self.crowded_edges == 0
+    }
+
+    /// Whether the mesh is not [`Self::closed`] only because the surface touches itself along
+    /// some edges.
+    #[must_use]
+    pub fn only_pinched(&self) -> bool {
+        self.open_edges == 0 && self.pinched_edges > 0 && self.pinched_edges == self.crowded_edges
     }
 }
 
