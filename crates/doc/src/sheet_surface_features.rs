@@ -108,10 +108,23 @@ fn corner_tail_message(reason: solidcraft_feature_sheet_metal::CornerTailRefusal
     }
 }
 
-/// The box round a loop, exact for lines and arcs (an arc's box holds its peak however large
-/// its radius: a polyline of it would be cut at a tolerance that grows with the radius).
+/// The box round a loop that no overlap can lie outside. A line and an arc are boxed exactly (a
+/// polyline of an arc is cut at a tolerance that grows with its radius, and any polyline stops
+/// at 4,096 chords); any other curve by the hull of its controls, which holds the whole curve.
+/// A curve with no hull makes the box the whole of space, so the panel is always measured.
 fn outline_box(outline: &Loop2) -> Option<solidcraft_geom::Aabb2> {
-    outline.segs.iter().map(<Seg2 as solidcraft_geom::Seg2Geom>::bounds).reduce(|all, one| all.union(&one))
+    let mut all: Option<solidcraft_geom::Aabb2> = None;
+    for seg in &outline.segs {
+        let one = match seg {
+            Seg2::Line { .. } | Seg2::Arc { .. } => <Seg2 as solidcraft_geom::Seg2Geom>::bounds(seg),
+            other => match cad_geom::sketch::seg_hull(other) {
+                Some((low, high)) => [low, high].into_iter().collect(),
+                None => [Vec2::new(-1e9, -1e9), Vec2::new(1e9, 1e9)].into_iter().collect(),
+            },
+        };
+        all = Some(all.map_or(one, |all| all.union(&one)));
+    }
+    all
 }
 
 #[cfg(test)]
@@ -130,6 +143,21 @@ mod outline_box_tests {
         };
         let Some(boxed) = outline_box(&outline) else { panic!("an outline with segments has a box") };
         assert!((boxed.max.y - 0.0).abs() < 1e-9, "the peak of the arc is at y = 0, the box ends at {}", boxed.max.y);
+    }
+
+    #[test]
+    fn a_curve_whose_polyline_misses_its_peak_is_boxed_by_its_controls() {
+        // Equally spaced x controls and a peak halfway between two of the 4,097 samples a polyline
+        // of a cubic takes: the polyline stops 0.036 mm short of the curve.
+        let cubic = Seg2::Cubic {
+            p0: Vec2::new(0.0, 0.0),
+            p1: Vec2::new(4000.0, 819_400.0),
+            p2: Vec2::new(8000.0, 819_600.0),
+            p3: Vec2::new(12_000.0, 600.0),
+        };
+        let outline = Loop2 { segs: vec![cubic, Seg2::Line { a: Vec2::new(12_000.0, 600.0), b: Vec2::new(0.0, 0.0) }] };
+        let Some(boxed) = outline_box(&outline) else { panic!("an outline with segments has a box") };
+        assert!(boxed.max.y >= 614_700.036_621, "the box ends at {}", boxed.max.y);
     }
 }
 
