@@ -4657,10 +4657,13 @@ mod tests {
     /// at the middle of each span, and z / tol of the poles
     /// `[0, .49, .98, 1.10, 1.05, .99, 1.05, 1.10, .98, 1.02, 1.05, 2.525, 4, 2, 0]`: the
     /// curve is above `tol` from t = 4.1 to 6.9 over 1.288 tol of x, is back to .98 tol at
-    /// t = 7 and then rises to 4 tol. The stretches between 4 and 8 are each no longer than
-    /// `tol` and not settled by their hulls, and together 3.7 tol long, so no limit on how long
-    /// a run of them may be settles it: the control polygon of the run crosses the edge of the
-    /// band more than once, which a single crossing's never does.
+    /// t = 7 and then rises to 4 tol. The four stretches between 4 and 8 are each no longer
+    /// than `tol` and not settled by their hulls, and together bound by 1.931 tol (the whole
+    /// control polygon on [4, 8]), so no limit on how long a run of them may be settles it. The
+    /// run's polygon changes sign five times against the band's edge, so it is not shown to
+    /// cross it once: the edge keeps its imprint, which is the safe answer where the polygon
+    /// cannot settle a curve (a crossing's polygon is not always a single sign change, and
+    /// the other way round is not claimed).
     #[test]
     fn short_stretches_that_cross_the_bands_edge_twice_are_not_an_end_stretch() {
         let k = Kernel::default();
