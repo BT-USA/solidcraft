@@ -554,17 +554,50 @@ fn faces_in_different_planes(
     g: FaceId,
     tol: f64,
 ) -> Result<bool> {
-    let plane = |face: FaceId| -> Result<Option<(Point3, Vec3)>> {
-        match face::p2::surface(target, face)? {
-            Some(surface) => plane_of(k, surface),
-            None => Ok(None),
-        }
-    };
-    let (Some((p, n)), Some((q, m))) = (plane(f)?, plane(g)?) else {
+    let (Some((p, n)), Some((q, m))) = (face_plane(k, target, f)?, face_plane(k, target, g)?)
+    else {
         return Ok(false);
     };
     let same_way = (n - m).length() <= tol || (n + m).length() <= tol;
     Ok(!(same_way && (q - p).dot(n).abs() <= tol))
+}
+
+/// The plane of face `f` of `target` (a point of it and its unit normal), when it is planar.
+fn face_plane(k: &Kernel, target: &Brep, f: FaceId) -> Result<Option<(Point3, Vec3)>> {
+    match face::p2::surface(target, f)? {
+        Some(surface) => plane_of(k, surface),
+        None => Ok(None),
+    }
+}
+
+/// Whether `curve` meets the plane through `q` with normal `n` only at its two ends: after the
+/// leading and trailing stretches within `tol` of the plane, what is left of it stands off the
+/// plane by more than `tol` throughout, on one side. A curve that crosses the plane, or
+/// touches it, between its ends is met there as well.
+fn meets_plane_only_at_ends(
+    k: &Kernel,
+    curve: &Curve,
+    q: Point3,
+    n: Vec3,
+    tol: f64,
+) -> Result<bool> {
+    const SAMPLES: u32 = 64;
+    let span = curve.natural_interval();
+    let mut offsets: Vec<f64> = Vec::new();
+    for i in 0..=SAMPLES {
+        let p = curve.evaluate_point(k, span.evaluate(f64::from(i) / f64::from(SAMPLES)))?;
+        offsets.push((p - q).dot(n));
+    }
+    let first = offsets.iter().position(|d| d.abs() > tol);
+    let last = offsets.iter().rposition(|d| d.abs() > tol);
+    let (Some(first), Some(last)) = (first, last) else {
+        return Ok(false);
+    };
+    let Some(inner) = offsets.get(first..=last) else {
+        return Ok(false);
+    };
+    let side = inner.first().copied().unwrap_or(0.0).signum();
+    Ok(inner.iter().all(|d| d.abs() > tol && d.signum() == side))
 }
 
 /// What a move of an edge onto its crease leaves to the trim: geometry that no longer
@@ -3054,7 +3087,18 @@ impl FilletSession<'_> {
                                 faces_in_different_planes(k, self.objects.target, f, g, tol)?;
                         }
                         if apart_from_all {
-                            apart.push(g);
+                            // and the edge meets g's plane at its end points alone
+                            if let Some((q, m)) = face_plane(k, self.objects.target, g)? {
+                                if meets_plane_only_at_ends(
+                                    k,
+                                    &edge_curve(k, &sheet, e)?,
+                                    q,
+                                    m,
+                                    tol,
+                                )? {
+                                    apart.push(g);
+                                }
+                            }
                         }
                     }
                     on.retain(|g| !apart.contains(g));
@@ -3146,53 +3190,10 @@ impl FilletSession<'_> {
                         );
                     }
                     ExtendOutcome::Extended(made) => {
-                        for (rail, &e) in rails.iter().zip(rail_edges) {
-                            let whole = made.iter().flat_map(|ext| &ext.lp).any(|lc| {
-                                let ivl = lc.curve.natural_interval();
-                                match (
-                                    lc.curve.evaluate_point(k, ivl.min()),
-                                    lc.curve.evaluate_point(k, ivl.max()),
-                                ) {
-                                    (Ok(a), Ok(b)) => {
-                                        (a.distance(rail.start_point) <= on_tol
-                                            && b.distance(rail.end_point) <= on_tol)
-                                            || (a.distance(rail.end_point) <= on_tol
-                                                && b.distance(rail.start_point) <= on_tol)
-                                    }
-                                    _ => false,
-                                }
-                            });
-                            if whole {
-                                // and the rail's middle lies off the face, in the material,
-                                // between two tips that stay within `tol` of the face's edge
-                                // (a tangential meet at each end, as `extend` takes them): the
-                                // face's extension is the face over that span, with nothing of
-                                // the rail to imprint on it
-                                let all = rail.curve.natural_interval();
-                                let mid = all.evaluate(0.5);
-                                let classes = face::p2::classify_free_curve_on_face(
-                                    k,
-                                    self.objects.target,
-                                    f,
-                                    &rail.curve,
-                                    all,
-                                    tol,
-                                    true,
-                                )?;
-                                let middle = classes.iter().position(|c| {
-                                    c.mid == PointClassType::Unknown
-                                        && c.interval.min() <= mid
-                                        && mid <= c.interval.max()
-                                });
-                                if let Some(i) = middle {
-                                    let tip = |j: usize| {
-                                        classes
-                                            .get(j)
-                                            .is_some_and(|c| c.mid == PointClassType::Edge)
-                                    };
-                                    if i > 0 && tip(i - 1) && tip(i + 1) {
-                                        covered.insert((e, f));
-                                    }
+                        for ext in &made {
+                            for &i in &ext.covered_rails {
+                                if let Some(&e) = rail_edges.get(i) {
+                                    covered.insert((e, f));
                                 }
                             }
                         }
@@ -4308,6 +4309,53 @@ mod tests {
             3,
             false,
         ))
+    }
+
+    /// #32030: an edge meets a plane at its end points only when it stands off the plane
+    /// throughout between them, on one side. A curve that stands `2 tol` off the plane at
+    /// both ends and dips through it between them (its five samples all within `10 tol`)
+    /// crosses it twice inside: no end-only contact. One that rises from the plane at its
+    /// ends and stays off by more than `tol` between them is met at its ends alone.
+    #[test]
+    fn a_curve_crossing_the_plane_between_its_ends_is_not_met_at_its_ends_only() {
+        let k = Kernel::default();
+        let tol = 4e-5;
+        let (q, n) = (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        // z = tol (2 - 16 t (1 - t)) over x = t: both ends 2 tol above the plane, 2 tol
+        // below it at the middle, so it crosses twice inside
+        let crossing = quadratic(
+            &[
+                (0.0, 0.0, 2.0 * tol),
+                (0.5, 0.0, -6.0 * tol),
+                (1.0, 0.0, 2.0 * tol),
+            ],
+            knots.clone(),
+        );
+        assert!(!meets_plane_only_at_ends(&k, &crossing, q, n, tol).unwrap());
+        // z = 8 tol t (1 - t) * 2: on the plane at both ends, off it by 4 tol at the
+        // middle: its ends alone meet the plane
+        let rising = quadratic(
+            &[(0.0, 0.0, 0.0), (0.5, 0.0, 8.0 * tol), (1.0, 0.0, 0.0)],
+            knots.clone(),
+        );
+        assert!(meets_plane_only_at_ends(&k, &rising, q, n, tol).unwrap());
+        // and one that stays within tol of the plane over its length is no end-only contact
+        let flat = quadratic(
+            &[(0.0, 0.0, 0.0), (0.5, 0.0, 0.5 * tol), (1.0, 0.0, 0.0)],
+            knots.clone(),
+        );
+        assert!(!meets_plane_only_at_ends(&k, &flat, q, n, tol).unwrap());
+        // touching the plane between the ends (within tol there) is a contact too
+        let touching = quadratic(
+            &[
+                (0.0, 0.0, 4.0 * tol),
+                (0.5, 0.0, -2.0 * tol),
+                (1.0, 0.0, 4.0 * tol),
+            ],
+            knots,
+        );
+        assert!(!meets_plane_only_at_ends(&k, &touching, q, n, tol).unwrap());
     }
 
     /// The ends of `c` over its natural interval.
