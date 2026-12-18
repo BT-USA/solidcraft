@@ -17,6 +17,9 @@
 // The range tests refuse NaN by negation (`!(x > y)`), kept as written.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use cad_geom::det::DetMath;
+use cad_geom::profile::{ArcMap, Loop2Geom, Seg2Geom};
+use cad_geom::vec_geom::Vec3Geom;
 use solidcore::blend::fillet_section::interval::Ivl;
 use solidcore::boolean::api_brep::{boolean_2d, boolean_2d_with_edge_history, Boolean2dOutcome};
 use solidcore::boolean::edge_history::{BoundaryHistory, EdgeSources};
@@ -1500,4 +1503,66 @@ pub fn plane_section_regions(body: &Body, plane: &Plane, tolerance: f64) -> Resu
 #[must_use]
 pub fn regions_overlap(a: &Region2, b: &Region2, eps: f64) -> Option<bool> {
     kp::regions_overlap(&convert::region2(a), &convert::region2(b), eps)
+}
+
+/// A planar face in space: the point `(x, y)` of `region` lies at `origin + x·u + y·v`, with `u`
+/// and `v` unit and square to each other, and `out` is the face's unit normal out of its body.
+#[derive(Clone, Copy, Debug)]
+pub struct PlacedFace<'a> {
+    /// Where the region's (0, 0) lies.
+    pub origin: Vec3,
+    /// The direction of the region's x.
+    pub u: Vec3,
+    /// The direction of the region's y.
+    pub v: Vec3,
+    /// The face's outward normal.
+    pub out: Vec3,
+    /// The face, in that frame.
+    pub region: &'a Region2,
+}
+
+/// How far from opposite two unit normals may be and still count as facing each other.
+const FACING_TOL: f64 = 1e-6;
+
+/// Whether `a` and `b` lie back to back on one plane within `tol` and share area: the faces of
+/// two walls that lie on each other. `None` where the shared area is not decided.
+#[must_use]
+#[allow(
+    clippy::float_arithmetic,
+    reason = "a rigid map between two planes' coordinates"
+)]
+pub fn placed_faces_lap(a: &PlacedFace<'_>, b: &PlacedFace<'_>, tol: f64) -> Option<bool> {
+    let apart = (b.origin - a.origin).dot(a.out).abs();
+    if (a.out + b.out).length() > FACING_TOL || apart > tol {
+        return Some(false);
+    }
+    // `b`'s region in `a`'s coordinates.
+    let at = |p: Vec2| {
+        let from = b.origin + b.u * p.x + b.v * p.y - a.origin;
+        Vec2::new(from.dot(a.u), from.dot(a.v))
+    };
+    let x = Vec2::new(b.u.dot(a.u), b.u.dot(a.v));
+    let y = Vec2::new(b.v.dot(a.u), b.v.dot(a.v));
+    let mirrored = x.x * y.y - x.y * y.x < 0.0;
+    let arc = ArcMap {
+        angle: x.y.det_atan2(x.x),
+        mirrored,
+        scale: 1.0,
+    };
+    // A mirrored loop turns the other way round: turn it back.
+    let placed = |l: &Loop2| {
+        let mapped = Loop2 {
+            segs: l.segs.iter().map(|g| g.mapped(at, arc)).collect(),
+        };
+        if mirrored {
+            mapped.reversed()
+        } else {
+            mapped
+        }
+    };
+    let moved = Region2 {
+        outer: placed(&b.region.outer),
+        holes: b.region.holes.iter().map(placed).collect(),
+    };
+    regions_overlap(a.region, &moved, tol)
 }

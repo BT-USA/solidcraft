@@ -113,6 +113,16 @@ pub fn regions_overlap(a: &Region2, b: &Region2, eps: f64) -> Option<bool> {
     solidcore_ops::prism::regions_overlap(a, b, eps)
 }
 
+pub use solidcore_ops::prism::PlacedFace;
+
+/// Whether two planar faces in space lie on each other: back to back on one plane within `tol`
+/// and sharing area; `None` where that is not decided. solidcore's
+/// ([`solidcore_ops::prism::placed_faces_lap`]).
+#[must_use]
+pub fn placed_faces_lap(a: &PlacedFace<'_>, b: &PlacedFace<'_>, tol: f64) -> Option<bool> {
+    solidcore_ops::prism::placed_faces_lap(a, b, tol)
+}
+
 fn plane_read_error(what: &str, e: solidcore_ops::Error) -> KernelError {
     match e {
         solidcore_ops::Error::Argument => KernelError::Invalid(format!("{what}: a tolerance that is not positive and finite")),

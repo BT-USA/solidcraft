@@ -2020,6 +2020,22 @@ pub fn regions_overlap(_a: &Region2, _b: &Region2, _eps: f64) -> Option<bool> {
     unanswered("regions_overlap", None)
 }
 
+/// A planar face in space, as `solidcraft_kernel_solidcore::PlacedFace`.
+#[derive(Clone, Copy, Debug)]
+pub struct PlacedFace<'a> {
+    pub origin: Vec3,
+    pub u: Vec3,
+    pub v: Vec3,
+    pub out: Vec3,
+    pub region: &'a Region2,
+}
+
+/// Whether two planar faces lie on each other: counted, and not decided, in the stub build.
+#[must_use]
+pub fn placed_faces_lap(_a: &PlacedFace<'_>, _b: &PlacedFace<'_>, _tol: f64) -> Option<bool> {
+    unanswered("placed_faces_lap", None)
+}
+
 /// `a` combined with `b` by `op`.
 ///
 /// # Errors

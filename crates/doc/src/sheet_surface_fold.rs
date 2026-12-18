@@ -12,10 +12,11 @@ use cad_geom::det::DetMath;
 use solidcraft_geom::prelude::*;
 use std::sync::Arc;
 
-use cad_values::{Loop2, Region2, Seg2, Vec2, Vec3};
-use solidcraft_feature_sheet_metal::{Bent, Development, Fold, Rigid3};
+use cad_values::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
+use solidcraft_feature_sheet_metal::{Bent, Development, Fold, Query, Rigid3};
 use solidcraft_geom::LINEAR_TOL;
-use solidcraft_kernel::{self as kernel, Body, EdgeSpec, FaceSpec, SurfSpec};
+use solidcraft_kernel::api::topology::TopoLoop;
+use solidcraft_kernel::{self as kernel, Body, EdgeSpec, FaceSpec, FaceSurface, SplitTool, SurfSpec};
 
 use crate::sheet::FaceRole;
 
@@ -270,7 +271,6 @@ fn solid_of(
     work: &mut FlatWork,
     name: &dyn Fn(Piece, FaceRole) -> Option<String>,
 ) -> Result<(Body, Vec<Option<String>>)> {
-    let t = f.t;
     let mut cells = cells(f, pieces.geometry.to_vec(), pieces.origins, work)?;
     for form in forms {
         let centre = form.centre;
@@ -297,7 +297,232 @@ fn solid_of(
             *o = f.split_wide_roll_segs(c.piece, o, &[], work).0;
         }
     }
-    let twins = Twins::new(&cells);
+    let groups = apart_at_laps(f, cells, work)?;
+    if let [cells] = groups.as_slice() {
+        let forms: Vec<_> = forms.iter().collect();
+        return sewn(f, cells, &forms, perforations, work, name);
+    }
+    // Walls that lie on each other are two faces of one place, which a sew cannot make one:
+    // each side of the bend that leads to the lapping wall is closed by itself and the solids
+    // are united.
+    let mut parts = Vec::new();
+    for cells in &groups {
+        let forms: Vec<_> = forms.iter().filter(|form| cells.iter().any(|c| c.piece == Piece::Panel(form.panel))).collect();
+        parts.push(sewn(f, cells, &forms, perforations, work, name)?);
+    }
+    united(&parts)
+}
+
+/// The solids in `parts` as one, its faces and their names as each had them: the union makes one
+/// face of those on one plane, which is cut apart again along the edges they had.
+fn united(parts: &[(Body, Vec<Option<String>>)]) -> Result<(Body, Vec<Option<String>>)> {
+    let mut body = kernel::union_all(&parts.iter().map(|(body, _)| body).collect::<Vec<_>>())?;
+    let Some(history) = body.history() else {
+        let names = vec![None; body.face_count()];
+        return Ok((body, names));
+    };
+    // The faces each face of the union was made from.
+    let mut from: Vec<Vec<(usize, usize)>> = history
+        .faces
+        .iter()
+        .map(|face| {
+            face.origins
+                .iter()
+                .filter_map(|o| match *o {
+                    kernel::history::FaceOrigin::Face { operand, face } => Some((operand, face)),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    let named = |(operand, face): (usize, usize)| parts.get(operand).and_then(|(_, names)| names.get(face).cloned().flatten());
+    let near = body.tolerance().max(LINEAR_TOL);
+    let queries: Vec<Query> = parts.iter().map(|(part, _)| Query::of(part)).collect();
+    let mut k = 0;
+    while k < from.len() {
+        let origins = from.get(k).cloned().unwrap_or_default();
+        if origins.iter().map(|&o| named(o)).collect::<std::collections::BTreeSet<_>>().len() > 1 {
+            let seams = origins.iter().filter_map(|&(operand, face)| Some((parts.get(operand)?, queries.get(operand)?, face)));
+            let mut cut = None;
+            'seams: for ((part, _), q, face) in seams {
+                let Some(FaceSurface::Plane { normal, .. }) = kernel::face_surface(part, face) else { continue };
+                for (a, m, b) in edges_of(q, face) {
+                    // A straight edge that now runs across the face, not round it.
+                    let inside = (b - a).cross(m - a).len() <= near * (b - a).len()
+                        && !body.faces_within(m, near)?.iter().all(|&(f, _)| f != k)
+                        && !edges_of(&Query::of(&body), k).iter().any(|&(c, n, d)| [(c, n), (n, d)].iter().any(|&(c, d)| off(m, c, d) <= near));
+                    let Some(across) = normal.vec().cross(b - a).normalized().filter(|_| inside) else { continue };
+                    let Some(along) = (b - a).normalized() else { continue };
+                    let tool = SplitTool::Plane(Plane { origin: a, x: along, y: across.cross(along) });
+                    cut = Some(kernel::split_faces_with_map(&body, &[k], &tool)?);
+                    break 'seams;
+                }
+            }
+            if let Some((made, map)) = cut
+                && map.len() > from.len()
+            {
+                from = map.iter().map(|&old| from.get(old).cloned().unwrap_or_default()).collect();
+                body = made;
+                // The same pieces are read again: one may have a further seam.
+                k = 0;
+                continue;
+            }
+        }
+        k += 1;
+    }
+    // A piece is named by the face it lies on whole.
+    let now = Query::of(&body);
+    let mut names = Vec::new();
+    for (k, origins) in from.iter().enumerate() {
+        let edges = edges_of(&now, k);
+        let holds = |&(operand, face): &(usize, usize)| {
+            parts
+                .get(operand)
+                .is_some_and(|(part, _)| edges.iter().all(|e| part.faces_within(e.1, near).is_ok_and(|on| on.iter().any(|f| f.0 == face))))
+        };
+        names.push(origins.iter().find(|o| holds(o)).or_else(|| origins.first()).and_then(|&o| named(o)));
+    }
+    drop(now);
+    Ok((body, names))
+}
+
+/// The ends and middle of each edge of face `f`.
+fn edges_of(q: &Query, f: usize) -> Vec<(Vec3, Vec3, Vec3)> {
+    let mut out = Vec::new();
+    for l in q.face_loops(f).unwrap_or_default() {
+        let TopoLoop::Edges(edges) = l else { continue };
+        for oe in edges {
+            let Some(points) = q.edge_points(oe.0 as usize, LINEAR_TOL) else { continue };
+            if let (Some(a), Some(m), Some(b)) = (points.first(), points.get(points.len() / 2), points.last()) {
+                // A straight edge is two points, so its middle is between them.
+                let m = if points.len() == 2 { (a.1 + b.1) * 0.5 } else { m.1 };
+                out.push((a.1, m, b.1));
+            }
+        }
+    }
+    out
+}
+
+/// How far `p` is from the segment `a`→`b`.
+fn off(p: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let d = b - a;
+    let t = if d.dot(d) > 0.0 { ((p - a).dot(d) / d.dot(d)).clamp(0.0, 1.0) } else { 0.0 };
+    (p - a - d * t).len()
+}
+
+/// The most two walls may stand apart and still lie on each other: the finest tolerance the sew
+/// welds by (1e-5 mm), with room for the rounding of a gap of just that.
+const LAP_TOL: f64 = 1.5e-5;
+
+/// The pairs of panels whose walls lie on each other where `f` folds `cells`.
+fn laps(f: &Folded<'_>, cells: &[Cell], work: &mut FlatWork) -> Result<Vec<(usize, usize)>> {
+    if f.fold.is_none() {
+        return Ok(Vec::new());
+    }
+    // Each panel cell's two faces, as placed.
+    let mut walls = Vec::new();
+    for c in cells {
+        let (Piece::Panel(panel) | Piece::Tab(_, panel)) = c.piece else { continue };
+        // A rolled wall has no place of this kind, and is no flat wall to lie on another.
+        let at = |p: Vec2, depth: f64| f.at(c.piece, p, depth).ok();
+        let (Some(o), Some(x), Some(y), Some(z)) =
+            (at(Vec2::ZERO, 0.0), at(Vec2::new(1.0, 0.0), 0.0), at(Vec2::new(0.0, 1.0), 0.0), at(Vec2::ZERO, 1.0))
+        else {
+            continue;
+        };
+        let (u, v, n) = (x - o, y - o, z - o);
+        let region = Region2 { outer: Loop2 { segs: c.outer.clone() }, holes: c.holes.iter().map(|h| Loop2 { segs: h.clone() }).collect() };
+        walls.push((panel, region, u, v, [(o, -n), (o + n * f.t, n)]));
+    }
+    work.charge(walls.len().saturating_mul(walls.len()).saturating_mul(64))?;
+    let mut found = Vec::new();
+    for (i, (p, a, au, av, a_faces)) in walls.iter().enumerate() {
+        for (q, b, bu, bv, b_faces) in walls.iter().skip(i + 1) {
+            let lapped = p != q
+                && a_faces.iter().any(|&(origin, out)| {
+                    let face = kernel::PlacedFace { origin, u: *au, v: *av, out, region: a };
+                    b_faces.iter().any(|&(origin, out)| {
+                        kernel::placed_faces_lap(&face, &kernel::PlacedFace { origin, u: *bu, v: *bv, out, region: b }, LAP_TOL) == Some(true)
+                    })
+                });
+            if lapped {
+                found.push((*p, *q));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// `cells` in the groups to close one by one: all together when no wall lies on another, else
+/// cut before the bend leading to the farther wall of each such pair, counted in bends from the
+/// first panel. Each bend's zone goes with the panel beyond it.
+fn apart_at_laps(f: &Folded<'_>, cells: Vec<Cell>, work: &mut FlatWork) -> Result<Vec<Vec<Cell>>> {
+    let found = laps(f, &cells, work)?;
+    if found.is_empty() {
+        return Ok(vec![cells]);
+    }
+    // Each panel's bends from its piece's first panel, and the panel it bends from.
+    let mut tree = std::collections::BTreeMap::<usize, (usize, Option<usize>)>::new();
+    let panels = f.dev.zones.iter().flat_map(|z| z.panels).collect::<std::collections::BTreeSet<_>>();
+    work.charge(panels.len().saturating_mul(f.dev.zones.len()))?;
+    for &root in &panels {
+        if tree.contains_key(&root) {
+            continue;
+        }
+        tree.insert(root, (0, None));
+        let mut queue = std::collections::VecDeque::from([(root, 0)]);
+        while let Some((p, depth)) = queue.pop_front() {
+            for zone in f.dev.zones.iter().filter(|z| z.panels.contains(&p)) {
+                for q in zone.panels {
+                    if let std::collections::btree_map::Entry::Vacant(at) = tree.entry(q) {
+                        at.insert((depth + 1, Some(p)));
+                        queue.push_back((q, depth + 1));
+                    }
+                }
+            }
+        }
+    }
+    let depth = |p: usize| tree.get(&p).map_or(0, |&(d, _)| d);
+    let cut: std::collections::BTreeSet<usize> =
+        found.iter().map(|&(p, q)| if depth(p) > depth(q) { p } else { q }).filter(|&p| depth(p) > 0).collect();
+    // The nearest cut panel at or before `p`.
+    let group = |mut p: usize| {
+        for _ in 0..=tree.len() {
+            if cut.contains(&p) {
+                return Some(p);
+            }
+            match tree.get(&p).and_then(|&(_, from)| from) {
+                Some(from) => p = from,
+                None => break,
+            }
+        }
+        None
+    };
+    let mut groups = std::collections::BTreeMap::<Option<usize>, Vec<Cell>>::new();
+    for c in cells {
+        let panel = match c.piece {
+            Piece::Panel(p) | Piece::Tab(_, p) => p,
+            Piece::Zone(z) => {
+                let [a, b] = f.dev.zones.get(z).ok_or_else(|| DocError::Invalid("a bend of the flat pattern is missing".into()))?.panels;
+                if depth(a) > depth(b) { a } else { b }
+            }
+        };
+        groups.entry(group(panel)).or_default().push(c);
+    }
+    Ok(groups.into_values().collect())
+}
+
+/// The solid sewn from `cells`' faces and walls, with the faces of its `forms`.
+fn sewn(
+    f: &Folded<'_>,
+    cells: &[Cell],
+    forms: &[&crate::sheet_surface_bead::Form],
+    perforations: &[ModelledHole],
+    work: &mut FlatWork,
+    name: &dyn Fn(Piece, FaceRole) -> Option<String>,
+) -> Result<(Body, Vec<Option<String>>)> {
+    let t = f.t;
+    let twins = Twins::new(cells);
     let mut faces = Vec::new();
     let mut names = Vec::new();
     for (ci, c) in cells.iter().enumerate() {

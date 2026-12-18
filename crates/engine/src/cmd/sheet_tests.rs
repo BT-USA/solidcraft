@@ -15012,3 +15012,70 @@ fn a_saved_scale_of_a_perforated_sheet_opens_with_its_holes_scaled() {
     let got = volume(&mut s);
     assert!(rel(got, want) < 1e-9, "opened: {got}, not {want}");
 }
+
+/// A made-up box whose tab, folded from the front wall's right end, lies `gap` mm inside the
+/// right side wall: at no gap the two walls lie on each other (#34581).
+fn box_with_a_tab_on_a_wall(gap: f64) -> Session {
+    let t = 2.5;
+    let mut s = Session::default();
+    base(&mut s, 120.0, 90.0);
+    run(&mut s, "sheet.flange", json!({"type": "edge", "edges": [[60, 0, t]], "height": 30, "position": "outside"}));
+    run(
+        &mut s,
+        "sheet.flange",
+        json!({"type": "edge", "edges": [[120, 45, t], [0, 45, t]], "height": 30, "position": "outside", "start_setback": t, "end_setback": t}),
+    );
+    run(
+        &mut s,
+        "sheet.flange",
+        json!({"type": "edge", "edges": [[120, -t, 17]], "height": 14, "position": "inside", "offset": t - gap, "end_setback": t}),
+    );
+    s
+}
+
+/// What a hole 3.3 mm across at `position`, `depth` deep, takes out of the box.
+fn hole_takes(gap: f64, position: [f64; 3], depth: f64) -> f64 {
+    let mut s = box_with_a_tab_on_a_wall(gap);
+    let before = volume(&mut s);
+    run(&mut s, "solid.hole", json!({"position": position, "diameter": 3.3, "depth": depth}));
+    before - volume(&mut s)
+}
+
+/// A tab lying on a wall is one body with it (#34581): the middle of the tab is inside and a
+/// hole beside the tab takes the wall's metal alone. A hole through both is refused until a cut
+/// through a lap is supported. At 2e-5 the walls are apart, the body is sewn whole as before and
+/// the hole goes through both.
+#[test]
+fn a_tab_lying_on_a_wall_cuts_as_two_walls_of_metal() {
+    let hole = PI * 1.65 * 1.65;
+    for gap in [0.0, 1e-5, 2e-5] {
+        let mut s = box_with_a_tab_on_a_wall(gap);
+        let got = run(&mut s, "inspect.classify_points", json!({"body": "Body1", "points": [[121.25 - gap, 6, 17]]}));
+        assert!(got.to_string().contains("inside"), "gap {gap}: the middle of the tab: {got}");
+        if gap < 2e-5 {
+            let refused = s.execute("solid.hole", &json!({"position": [125.0, 6.0, 17.0], "diameter": 3.3, "depth": 5.0 + gap})).err();
+            assert!(refused.is_some_and(|e| e.to_string().contains("not supported yet")), "gap {gap}: through the lap");
+        } else {
+            let through = hole_takes(gap, [125.0, 6.0, 17.0], 5.0 + gap);
+            assert!(rel(through, hole * 5.0) < 1e-3, "gap {gap}: through tab and wall {through}, not {}", hole * 5.0);
+        }
+        let beside = hole_takes(gap, [125.0, 45.0, 17.0], 2.5);
+        assert!(rel(beside, hole * 2.5) < 1e-3, "gap {gap}: beside the tab {beside}, not {}", hole * 2.5);
+    }
+}
+
+/// Every face of a box whose tab lies on a wall keeps the name it has with the walls apart, so
+/// that what refers to a face still finds it (#34581). A face with no name of its own is named by
+/// its number, which the union of the two walls changes.
+#[test]
+fn a_tab_lying_on_a_wall_keeps_its_face_names() {
+    let names = |gap: f64| {
+        let s = box_with_a_tab_on_a_wall(gap);
+        let state = s.model.state();
+        let all = solidcraft_doc::naming::face_names(&state.bodies[0]);
+        let (numbered, mut named): (Vec<String>, Vec<String>) = all.iter().cloned().partition(|n| n.contains(":face:"));
+        named.sort();
+        (named, numbered.len())
+    };
+    assert_eq!(names(0.0), names(2e-5));
+}
