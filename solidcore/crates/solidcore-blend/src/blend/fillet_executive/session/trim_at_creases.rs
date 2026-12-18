@@ -582,8 +582,10 @@ enum Stand {
     /// The hull does not settle it.
     Open,
     /// Not settled, but no longer than `tol` in space: no more than a point of the
-    /// transition between two of the others.
-    Short,
+    /// transition between two of the others. `below` and `above` say which side of the
+    /// `tol` band its hull reaches past, with the rounding margin counted out, so a run of
+    /// them is only a transition toward the side it does not reach past.
+    Short { below: bool, above: bool },
 }
 
 /// How the stretch `[t0, t1]` of `curve` (a trimmed copy, so its control polygon is the
@@ -639,7 +641,10 @@ fn stand_over(
     } else if lo - margin >= -tol && hi + margin <= tol {
         Stand::Within
     } else if 2.0 * reach <= tol {
-        Stand::Short
+        Stand::Short {
+            below: lo - margin < -tol,
+            above: hi + margin > tol,
+        }
     } else {
         Stand::Open
     })
@@ -679,9 +684,9 @@ fn meets_plane_only_at_ends(k: &Kernel, curve: &Curve, q: Point3, n: Vec3, tol: 
             leaves.push(stand);
         }
     }
-    let edge_stretch = |s: &Stand| matches!(s, Stand::Within | Stand::Short);
-    let first = leaves.iter().position(|s| !edge_stretch(s));
-    let last = leaves.iter().rposition(|s| !edge_stretch(s));
+    let off_plane = |s: &Stand| matches!(s, Stand::Above | Stand::Below);
+    let first = leaves.iter().position(off_plane);
+    let last = leaves.iter().rposition(off_plane);
     let (Some(first), Some(last)) = (first, last) else {
         return false;
     };
@@ -689,7 +694,18 @@ fn meets_plane_only_at_ends(k: &Kernel, curve: &Curve, q: Point3, n: Vec3, tol: 
         return false;
     };
     let side = inner.first().copied().unwrap_or(Stand::Open);
-    inner.iter().all(|&s| s == side)
+    if !inner.iter().all(|&s| s == side) {
+        return false;
+    }
+    // what is left of the ends is the stretch within tol and the points of transition
+    // from it, none of which may reach past the band on the side the curve does not go to:
+    // a run of them that does is a dip out of the band, or a crossing, that the margin
+    // alone kept from being Below or Above
+    let (before, after) = (leaves.get(..first), leaves.get(last + 1..));
+    before.into_iter().chain(after).flatten().all(|s| match *s {
+        Stand::Short { below, above } => !(if side == Stand::Above { below } else { above }),
+        _ => true,
+    })
 }
 
 /// What a move of an edge onto its crease leaves to the trim: geometry that no longer
@@ -4509,6 +4525,35 @@ mod tests {
         let zs = [0.0, -1.005, -1.005, 1.005, 4.0, 4.0, 0.0];
         let pts: Vec<(f64, f64, f64)> =
             xs.iter().zip(zs).map(|(&x, z)| (x, 0.0, z * tol)).collect();
+        let c = quadratic(&pts, knots);
+        for q in [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0e3, 0.0),
+            Point3::new(0.0, 1.0e6, 0.0),
+            Point3::new(1.0e6, 1.0e6, 0.0),
+        ] {
+            assert!(!meets_plane_only_at_ends(&k, &c, q, n, tol), "q {q:?}");
+        }
+    }
+
+    /// #32030 review: the curve above with its x coordinates divided by 100, so the dip is at
+    /// x = 0.15 and the crossing at x = 0.25, within a few `tol` of each other: the stretches
+    /// between them are no longer than `tol`, and with `q` far away the margin keeps the dip
+    /// from being Below. A run of such short stretches that reaches past the band on the
+    /// side the curve does not go to is not an end stretch.
+    #[test]
+    fn a_run_of_short_stretches_around_a_dip_is_not_an_end_stretch() {
+        let k = Kernel::default();
+        let tol = 4e-5;
+        let n = Vec3::new(0.0, 0.0, 1.0);
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 8.0, 8.0, 8.0];
+        let xs = [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 100.0];
+        let zs = [0.0, -1.005, -1.005, 1.005, 4.0, 4.0, 0.0];
+        let pts: Vec<(f64, f64, f64)> = xs
+            .iter()
+            .zip(zs)
+            .map(|(&x, z)| (x / 100.0, 0.0, z * tol))
+            .collect();
         let c = quadratic(&pts, knots);
         for q in [
             Point3::new(0.0, 0.0, 0.0),
