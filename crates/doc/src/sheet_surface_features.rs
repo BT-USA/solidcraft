@@ -108,6 +108,31 @@ fn corner_tail_message(reason: solidcraft_feature_sheet_metal::CornerTailRefusal
     }
 }
 
+/// The box round a loop, exact for lines and arcs (an arc's box holds its peak however large
+/// its radius: a polyline of it would be cut at a tolerance that grows with the radius).
+fn outline_box(outline: &Loop2) -> Option<solidcraft_geom::Aabb2> {
+    outline.segs.iter().map(<Seg2 as solidcraft_geom::Seg2Geom>::bounds).reduce(|all, one| all.union(&one))
+}
+
+#[cfg(test)]
+mod outline_box_tests {
+    use super::*;
+
+    #[test]
+    fn a_shallow_arc_of_a_huge_radius_is_boxed_to_its_peak() {
+        // Three chords of this arc would peak 0.049 mm short of the arc itself.
+        let (centre, radius, half) = (Vec2::new(0.0, -50_000.0), 50_000.0, 0.0042);
+        let outline = Loop2 {
+            segs: vec![
+                Seg2::Arc { center: centre, radius, start: std::f64::consts::FRAC_PI_2 - half, sweep: 2.0 * half },
+                Seg2::Line { a: Vec2::new(10.0, -0.001), b: Vec2::new(-10.0, -1.0) },
+            ],
+        };
+        let Some(boxed) = outline_box(&outline) else { panic!("an outline with segments has a box") };
+        assert!((boxed.max.y - 0.0).abs() < 1e-9, "the peak of the arc is at y = 0, the box ends at {}", boxed.max.y);
+    }
+}
+
 /// A flat panel of a folded sheet: where it sits, its regions, and the box around its solid.
 struct CornerPanel {
     frame: Rigid3,
@@ -833,7 +858,7 @@ impl SurfaceSheet {
 
     /// Each flat panel's region and its place in the folded sheet, with the box around the solid
     /// it makes, a little grown: a panel's solid is extruded from its region, so the box needs no
-    /// solid. Arcs of the outline are taken to 1e-3, far inside the growth.
+    /// solid. Lines and arcs are boxed exactly, other curves to 1e-3, far inside the growth.
     fn corner_panel_parts(&self, dev: &Development) -> Result<Vec<Option<CornerPanel>>> {
         use crate::sheet_surface::Piece;
 
@@ -848,7 +873,8 @@ impl SurfaceSheet {
                 continue;
             };
             let frame = crate::sheet_surface_cuts::lift(&place, &at.inverse());
-            let flat = region.outer.polyline(1e-3).bounds();
+            let flat = outline_box(&region.outer);
+            let Some(flat) = flat else { continue };
             let local =
                 solidcraft_geom::Aabb3 { min: Vec3::new(flat.min.x, flat.min.y, 0.0), max: Vec3::new(flat.max.x, flat.max.y, self.sheet.thickness) };
             let bounds = local.image_bounds(|p| frame.point(p)).inflated(0.01);
