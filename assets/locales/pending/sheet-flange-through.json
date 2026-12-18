@@ -1,0 +1,26 @@
+{
+  "en": {
+    "diagnostic.sheet_flange_through": "The flange \"{flange}\" runs through \"{other}\" of the same sheet; it builds as before, but the two overlap"
+  },
+  "de": {
+    "diagnostic.sheet_flange_through": "Der Flansch \"{flange}\" läuft durch \"{other}\" desselben Blechs; er wird wie bisher gebaut, aber beide überlappen sich"
+  },
+  "ja": {
+    "diagnostic.sheet_flange_through": "フランジ「{flange}」が同じ板金の「{other}」を貫通しています。これまでどおり作成されますが、両者は重なります"
+  },
+  "ko": {
+    "diagnostic.sheet_flange_through": "플랜지 \"{flange}\"이(가) 같은 판금의 \"{other}\"을(를) 관통합니다. 이전처럼 만들어지지만 둘이 겹칩니다"
+  },
+  "zh": {
+    "diagnostic.sheet_flange_through": "法兰“{flange}”穿过同一钣金的“{other}”；仍按原样生成，但两者重叠"
+  },
+  "vi": {
+    "diagnostic.sheet_flange_through": "Mép gấp \"{flange}\" đi xuyên qua \"{other}\" của cùng tấm kim loại; vẫn được tạo như trước nhưng hai phần chồng lên nhau"
+  },
+  "ar": {
+    "diagnostic.sheet_flange_through": "الحافة \"{flange}\" تمر عبر \"{other}\" من الصفيحة نفسها؛ تُبنى كما كانت لكن الجزأين يتداخلان"
+  },
+  "he": {
+    "diagnostic.sheet_flange_through": "האוגן \"{flange}\" עובר דרך \"{other}\" באותה פלטה; הוא נבנה כמו קודם, אך שני החלקים חופפים"
+  }
+}

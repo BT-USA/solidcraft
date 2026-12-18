@@ -736,6 +736,48 @@ impl SurfaceSheet {
         Ok(())
     }
 
+    /// The pairs `(made, other)` where a panel the feature just made (`joints` are the bends it made) runs through the material of
+    /// a planar panel it does not bend from: the volume they share is more than rounding. A
+    /// feature's own panels are left out (their corners are closed separately), and so is the
+    /// panel each one bends from, which it meets along its bend. Nothing is changed: the sheet
+    /// builds as it did, and the caller says so (#28885).
+    pub fn panels_through_others(&self, joints: &[usize]) -> Result<Vec<(usize, usize)>> {
+        if self.unfolded {
+            return Ok(Vec::new());
+        }
+        let made: Vec<usize> = joints.iter().filter_map(|&joint| self.sheet.joints.get(joint).map(|joint| joint.b.panel)).collect();
+        let planar = |index: usize| matches!(self.sheet.panels.get(index).map(|panel| &panel.surface), Some(Surface::Plane));
+        let others: Vec<usize> = (0..self.sheet.panels.len()).filter(|&index| planar(index) && !made.contains(&index)).collect();
+        // Each made panel with the other panels it could pass through: not the one it bends
+        // from, which it meets along its bend. Without a pair the sheet is not laid out at all.
+        let pairs: Vec<(usize, Vec<usize>)> = made
+            .iter()
+            .filter(|&&panel| planar(panel))
+            .map(|&panel| {
+                let parent = self.sheet.joints.iter().find(|joint| joint.b.panel == panel && joint.a.panel != panel).map(|joint| joint.a.panel);
+                (panel, others.iter().copied().filter(|&other| Some(other) != parent).collect())
+            })
+            .filter(|(_, candidates): &(usize, Vec<usize>)| !candidates.is_empty())
+            .collect();
+        if pairs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let dev = self.develop().map_err(|e| DocError::Invalid(e.to_string()))?;
+        let solids = self.corner_panel_solids(&dev)?;
+        let mut through = Vec::new();
+        for (panel, candidates) in pairs {
+            let Some(mine) = solids.get(panel) else { continue };
+            for other in candidates {
+                let Some(theirs) = solids.get(other) else { continue };
+                let volume = panel_overlap(mine, theirs)?;
+                if volume > 1e-9_f64.max(volume * 1e-9) {
+                    through.push((panel, other));
+                }
+            }
+        }
+        Ok(through)
+    }
+
     fn corner_panel_solids(&self, dev: &Development) -> Result<Vec<Vec<solidcraft_kernel::Body>>> {
         use crate::sheet_surface::Piece;
 
@@ -7367,4 +7409,23 @@ mod tests {
             );
         }
     }
+}
+
+const FLANGE_THROUGH: [&str; 3] = ["the flange \"", "\" runs through \"", "\" of the same sheet"];
+
+/// The warning of an edge flange `flange` that runs through `other`, a part of the same sheet.
+pub(crate) fn flange_through_warning(flange: &str, other: &str) -> String {
+    let [head, middle, tail] = FLANGE_THROUGH;
+    format!("{head}{flange}{middle}{other}{tail}")
+}
+
+/// A flange's run-through warning ([`flange_through_warning`]) read back from its text: the text
+/// before it (other notes of the same feature), the flange, what it runs through, and the text
+/// after it. `None` for any other text.
+pub fn flange_through_parts(text: &str) -> Option<(&str, &str, &str, &str)> {
+    let [head, middle, tail] = FLANGE_THROUGH;
+    let (start, after) = text.split_once(tail)?;
+    let (rest, other) = start.rsplit_once(middle)?;
+    let (before, flange) = rest.rsplit_once(head)?;
+    Some((before, flange, other, after))
 }

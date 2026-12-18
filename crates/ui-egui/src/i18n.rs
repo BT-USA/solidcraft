@@ -538,6 +538,21 @@ impl LocaleNames for Locale {
                 _ => self.format("diagnostic.lost_projections_more", &args),
             };
         }
+        // An edge flange that runs through another part of its sheet: the engine keeps the
+        // English wording. A feature can carry other notes, joined with "; ", each side is
+        // translated the same way. Scanned in a loop so the depth stays fixed.
+        if solidcraft_engine::doc::flange_through_parts(text).is_some() {
+            let mut out = String::new();
+            let mut rest = text;
+            while let Some((before, flange, other, after)) = solidcraft_engine::doc::flange_through_parts(rest) {
+                let (flange, other) = (self.given_name(flange), self.given_name(other));
+                out.push_str(&self.diagnostic(before));
+                out.push_str(&tr!(self, "diagnostic.sheet_flange_through", flange = &flange, other = &other));
+                rest = after;
+            }
+            out.push_str(&self.diagnostic(rest));
+            return out;
+        }
         if let Some((before, detail)) = text.split_once("Stitch result `")
             && let Some((body, detail)) = detail.rsplit_once("` remains open (boundary edges: ")
             && let Some((count, after)) = detail.split_once(").")

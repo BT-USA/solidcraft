@@ -15012,3 +15012,70 @@ fn a_saved_scale_of_a_perforated_sheet_opens_with_its_holes_scaled() {
     let got = volume(&mut s);
     assert!(rel(got, want) < 1e-9, "opened: {got}, not {want}");
 }
+
+/// A tray with 20 mm end walls and 25 mm long-side walls, an inward return off one long side's
+/// free edge, and then `slant`: a 45 degree flange off the return's far edge (#28885).
+fn tray_with_a_slant(s: &mut Session, slant: Value) -> Option<String> {
+    run(s, "sheet.manage_rules", json!({"name": "T06", "thickness": 0.6, "k_factor": 0.44, "bend_radius": 0.6, "active": true}));
+    run(s, "sketch.create", json!({"plane": "XY", "name": "Base"}));
+    run(s, "sketch.rectangle.two_point", json!({"p0": [-100, -150], "p1": [100, 150]}));
+    run(s, "sketch.finish", json!({}));
+    run(s, "sheet.flange", json!({"sketch": "Base"}));
+    let ends = json!({"type": "edge", "edges": [[0, 150, 0], [0, -150, 0]], "height": 20, "name": "Ends"});
+    run(s, "sheet.flange", ends);
+    run(s, "sheet.flange", json!({"type": "edge", "edges": [[100, 0, 0], [-100, 0, 0]], "height": 25, "name": "Sides"}));
+    // The long sides run over the ends of the end walls, as the reporter's design has them: the
+    // side wall then runs the whole 300 mm, and so does what is flanged off it.
+    for (side, ends_bend) in [(2, 0), (2, 1), (3, 0), (3, 1)] {
+        let (covering, covered) = {
+            let state = s.model.state();
+            let (Some(sheet), Some(body)) = (state.surface_sheets.first(), state.body(&state.surface_sheets[0].body)) else { return None };
+            let (Ok(a), Ok(b)) = (sheet.bend_source_edge(side, body), sheet.bend_source_edge(ends_bend, body)) else { return None };
+            (a.to_string(), b.to_string())
+        };
+        run(s, "sheet.corner_join", json!({"covering": covering, "covered": covered, "kind": "full_overlap"}));
+    }
+    run(s, "sheet.flange", json!({"type": "edge", "edges": [[99.7, 0, -25]], "height": 10, "name": "Return"}));
+    let mut params = json!({"type": "edge", "edges": [[90, 0, -24.4]], "height": 10, "angle": "45 deg", "name": "Slant"});
+    for (key, value) in slant.as_object().into_iter().flatten() {
+        params[key] = value.clone();
+    }
+    let out = run(s, "sheet.flange", params);
+    out["warning"].as_str().map(str::to_string)
+}
+
+#[test]
+fn a_flange_that_runs_into_a_wall_of_the_same_sheet_warns_and_names_both() {
+    // Turned back toward the base, the slant's two ends pass through the 20 mm end walls.
+    let mut s = Session::default();
+    let warning = tray_with_a_slant(&mut s, json!({"flip": true}));
+    let warning = warning.unwrap_or_default();
+    assert!(warning.contains("Slant") && warning.contains("Ends"), "{warning}");
+    // Only a warning: the flange is built as before.
+    assert!(volume(&mut s) > 0.0);
+}
+
+#[test]
+fn a_flange_clear_of_the_walls_builds_with_no_warning() {
+    // Turned away from the base it hangs below the end walls; a 90 degree return never reaches them.
+    let mut s = Session::default();
+    assert_eq!(tray_with_a_slant(&mut s, json!({"flip": false})), None);
+    let mut s = Session::default();
+    assert_eq!(tray_with_a_slant(&mut s, json!({"flip": true, "start_setback": 0.6, "end_setback": 0.6, "angle": "90 deg"})), None);
+}
+
+/// Only a flange that leans is checked, so a right-angle flange that runs through the same walls
+/// says nothing, as before (#28885). A follow-up that checks right angles too starts here: this
+/// flange is flat on the same walls, and the assertion is the one to turn round.
+#[test]
+fn a_right_angle_flange_through_a_wall_stays_silent() {
+    let mut s = Session::default();
+    assert_eq!(tray_with_a_slant(&mut s, json!({"flip": true, "angle": "90 deg"})), None);
+}
+
+#[test]
+fn a_flange_that_only_touches_a_wall_builds_with_no_warning() {
+    // Set back by the thickness at both ends, the slant stops on the walls' inner faces.
+    let mut s = Session::default();
+    assert_eq!(tray_with_a_slant(&mut s, json!({"flip": true, "start_setback": 0.6, "end_setback": 0.6})), None);
+}

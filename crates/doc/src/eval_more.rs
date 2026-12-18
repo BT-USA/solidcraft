@@ -2196,6 +2196,8 @@ pub(super) fn sheet_eval(
             // The feature's place in the timeline: where two features' reliefs meet at a corner,
             // the later one's is cut.
             let order = doc.feature_index(f.id).unwrap_or(usize::MAX);
+            // Whether any flange of the feature leans (checked for a wall it runs through below).
+            let leans = picks.iter().any(|(_, runs)| runs.iter().any(|&(_, _, _, angle, _)| (angle - std::f64::consts::FRAC_PI_2).abs() > 1e-9));
             let mut made = Vec::with_capacity(picks.len());
             let mut square = Vec::with_capacity(picks.len());
             // The feature's own values are checked before any end drops them: a value no end uses
@@ -2321,6 +2323,26 @@ pub(super) fn sheet_eval(
             let made: Vec<usize> = made.into_iter().flatten().collect();
             sk.clear_of_neighbours(&made)?;
             tag_panels(&mut sk, Some(&before), n0, f.id, PanelsBy::Bends(&[], offset.abs()));
+            // A flange that runs into another part of the same sheet still builds, as it always
+            // has; the user is told which panels it passes through (#28885).
+            // Only a flange that leans is checked: laying the sheet out for the panels' solids is
+            // one more flat per flange, and a right-angle flange does not keep the count at one
+            // (`a_flange_lays_its_sheet_out_once`). A right-angle flange through a wall stays silent.
+            let mut told: Vec<String> = Vec::new();
+            let through = if leans { sk.panels_through_others(&made)? } else { Vec::new() };
+            for (_, other) in through {
+                // The feature a panel key starts with (`F3/...`), by its name; else the key itself.
+                let owner = |index: usize| {
+                    let key = sk.sheet.panels.get(index).map_or_else(String::new, |p| p.name.clone());
+                    let feature = key.strip_prefix('F').and_then(|rest| rest.split('/').next()).and_then(|id| id.parse::<u64>().ok());
+                    feature.and_then(|id| doc.feature(id)).map_or(key, |feature| feature.name.clone())
+                };
+                let note = crate::sheet_surface_features::flange_through_warning(&f.name, &owner(other));
+                if !told.contains(&note) {
+                    told.push(note.clone());
+                    append_warning(warning, note);
+                }
+            }
             // The profile's holes are its panel's: their walls are named after the profile's
             // curves, as a cut's are (see `SurfaceSheet::name_hole`), under the flange and the key
             // its panel has just been given.
