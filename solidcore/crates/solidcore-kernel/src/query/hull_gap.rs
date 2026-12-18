@@ -107,29 +107,35 @@ impl On {
         })
     }
 
-    /// The distance of the point `p` from the surface; on a cone past its apex, `None`.
-    fn at(&self, p: Vec3) -> Option<f64> {
+    /// The distance of the point `p` from the surface. A cone is one nappe: below its apex, seen
+    /// from the generator through `p`, the nearest point is the apex.
+    fn at(&self, p: Vec3) -> f64 {
         let d = p - self.origin;
         let v = d.dot(self.axis);
         match self.round {
-            None => Some(v.abs()),
+            None => v.abs(),
             Some([r, slope]) => {
+                let out = size(d - self.axis * v);
                 let radius = r + v * slope;
-                (radius >= 0.0).then(|| {
-                    (size(d - self.axis * v) - radius).abs() / (1.0 + slope * slope).sqrt()
-                })
+                if slope * slope * out + radius >= 0.0 {
+                    (out - radius).abs() / (1.0 + slope * slope).sqrt()
+                } else {
+                    size(p - self.apex(r, slope))
+                }
             }
         }
     }
 
+    /// The apex of a cone of radius `r` at the origin, `slope` not zero.
+    fn apex(&self, r: f64, slope: f64) -> Vec3 {
+        self.origin - self.axis * (r / slope)
+    }
+
     /// A bound on the distance of the piece with control points `piece` from the surface;
-    /// `None` for a hull that reaches past a cone's apex.
-    fn over(&self, piece: &[H]) -> Option<f64> {
+    fn over(&self, piece: &[H]) -> f64 {
         let points: Vec<Vec3> = piece.iter().map(|&h| point(h)).collect();
         let Some([r, slope]) = self.round else {
-            return points
-                .iter()
-                .try_fold(0.0f64, |m, &p| Some(m.max(self.at(p)?)));
+            return points.iter().fold(0.0f64, |m, &p| m.max(self.at(p)));
         };
         let radial = |p: Vec3| {
             let d = p - self.origin;
@@ -148,14 +154,17 @@ impl On {
         let mut out = 0.0f64;
         let (mut near, mut low) = (f64::INFINITY, f64::INFINITY);
         for &p in &points {
-            if radius(p) < 0.0 {
-                return None;
-            }
             out = out
                 .max(size(radial(p)) - radius(p))
                 .max(radius(p) - radial(p).dot(m));
             near = near.min(radial(p).dot(m));
             low = low.min(radius(p));
+        }
+        // Where the whole hull may not project onto the nappe, the distance to the apex, which
+        // the nappe holds and which is convex, bounds it.
+        if slope * slope * near.max(0.0) + low < 0.0 {
+            let apex = self.apex(r, slope);
+            return points.iter().fold(0.0f64, |m, &p| m.max(size(p - apex)));
         }
         // `|R(t)|^2 - (w(t) radius(t))^2`, R the homogeneous offset from the axis, over
         // `w(t)^2 (|R / w| + radius)` is the distance from the axis less the radius.
@@ -169,7 +178,7 @@ impl On {
                 .collect();
             out = out.min(product_bound(&terms) / (weight * weight * denominator));
         }
-        Some(out / (1.0 + slope * slope).sqrt())
+        out / (1.0 + slope * slope).sqrt()
     }
 }
 
@@ -313,9 +322,8 @@ fn pieces(curve: &HullCurve, interval @ [t0, t1]: [f64; 2]) -> Option<Vec<Vec<H>
 /// the larger of `enough` and the gap, and no more than `over` where the gap is not. A distance
 /// past `over` that the curve reaches is returned as it is. A piece whose halvings run out keeps
 /// its looser bound, past `over` too: the gap is then too near `over` to tell apart from it.
-/// `None` where there is no bound: a surface without an axis, a weight not positive, a spline
-/// with no more control points than its degree, or a curve past a cone's apex (unless another
-/// part of it is past `over`).
+/// `None` where there is no bound: a surface without an axis, a weight not positive, or a
+/// spline with no more control points than its degree.
 #[must_use]
 pub fn hull_gap_bound(
     surface: &HullSurface,
@@ -333,16 +341,13 @@ pub fn hull_gap_bound(
         return None;
     }
     let mut out = 0.0f64;
-    let mut unknown = false;
     for first in todo {
         // Each piece is halved a whole level at a time, on its own count and by its own points,
         // so the direction the curve runs does not decide which part of it is left loose.
         let (mut level, mut halved, mut reached) = (vec![first], 0, enough);
         while !level.is_empty() {
-            // A point past a cone's apex has no distance. Its piece's hull has no bound either,
-            // so it is halved and the rest of it is still searched.
             for end in level.iter().flat_map(|p| [p.first(), p.last()]).flatten() {
-                reached = reached.max(on.at(point(*end)).unwrap_or(0.0));
+                reached = reached.max(on.at(point(*end)));
             }
             // Past `over` the caller's limit is broken whatever the bound would come to.
             if reached > over {
@@ -351,23 +356,19 @@ pub fn hull_gap_bound(
             let last = halved + level.len() > PIECES;
             let mut next = Vec::new();
             for piece in level {
-                match on.over(&piece) {
-                    // A bound past `over` where the curve is not found decides nothing.
-                    Some(bound) if bound <= (SLACK * reached).min(over) || last => {
-                        out = out.max(bound);
-                    }
-                    None if last => unknown = true,
-                    // Loose, or its hull alone reaches past the apex: halve.
-                    _ => {
-                        halved += 1;
-                        next.extend(halves(piece));
-                    }
+                let bound = on.over(&piece);
+                // A bound past `over` where the curve is not found decides nothing.
+                if bound <= (SLACK * reached).min(over) || last {
+                    out = out.max(bound);
+                } else {
+                    halved += 1;
+                    next.extend(halves(piece));
                 }
             }
             level = next;
         }
     }
-    (!unknown).then_some(out)
+    Some(out)
 }
 
 /// The two halves of a piece, by de Casteljau at the middle: the first points of each row, and
@@ -555,5 +556,60 @@ mod tests {
             assert!(bound.is_some_and(|b| b > 2.0 / 3.0), "{bound:?}");
             points.reverse();
         }
+    }
+
+    #[test]
+    fn a_weighted_curve_that_runs_out_of_halvings_below_an_apex_is_still_bounded() {
+        // Weights so far apart that the halvings run out with leaves below the apex, and the
+        // curve 0.7 off the cone close to its end.
+        let cone = HullSurface::Round {
+            origin: v(0.0, 0.0, 0.0),
+            x: v(1.0, 0.0, 0.0),
+            y: v(0.0, 1.0, 0.0),
+            radius: 1.0,
+            half_angle: Some(std::f64::consts::FRAC_PI_4),
+        };
+        let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let mut points = [
+            (-0.1, 0.2, 8192.0),
+            (0.4, 1.2, 1.0),
+            (0.9, 0.2, 1.0 / 8192.0),
+        ]
+        .map(|(r, g, w)| {
+            [
+                (r + std::f64::consts::SQRT_2 * g) * w,
+                0.0,
+                (r - 1.0) * w,
+                w,
+            ]
+        });
+        for _ in 0..2 {
+            let spline = HullCurve::Spline {
+                knots: &knots,
+                points: &points,
+            };
+            let limits = [0.203_648_735_074_738_3, 2.0 / 3.0];
+            let bound = hull_gap_bound(&cone, &spline, [0.0, 1.0], limits);
+            assert!(bound.is_some_and(|b| b > 2.0 / 3.0), "{bound:?}");
+            points.reverse();
+        }
+    }
+
+    #[test]
+    fn a_point_below_a_cones_apex_is_measured_to_the_apex() {
+        // A line along the axis, from on the apex to 3 below it.
+        let cone = HullSurface::Round {
+            origin: v(0.0, 0.0, 0.0),
+            x: v(1.0, 0.0, 0.0),
+            y: v(0.0, 1.0, 0.0),
+            radius: 1.0,
+            half_angle: Some(std::f64::consts::FRAC_PI_4),
+        };
+        let line = HullCurve::Line {
+            start: v(0.0, 0.0, -1.0),
+            end: v(0.0, 0.0, -4.0),
+        };
+        let bound = hull_gap_bound(&cone, &line, [0.0, 1.0], [0.0, 10.0]);
+        assert!(bound.is_some_and(|b| (b - 3.0).abs() < 1e-9), "{bound:?}");
     }
 }
