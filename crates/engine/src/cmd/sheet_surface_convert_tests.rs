@@ -1289,6 +1289,9 @@ fn a_pick_on_the_end_of_the_covering_flange_finds_that_flange_s_end() {
     for (x, y, z) in [(-0.3, 0.0, 12.0), (-1.0, 0.0, 12.0), (-1.0, -0.5, 12.0), (-1.0, 0.5, 12.0), (-0.2, 0.0, 6.0)] {
         assert_eq!(panel_at(x, y, z), Some(3), "a pick at ({x}, {y}, {z}) is on the covering flange's end");
     }
+    for (x, y) in [(2.0, 0.0), (1.0, 0.0)] {
+        assert_eq!(panel_at(x, y, 12.0), Some(3), "a pick at ({x}, {y}) is on the covering flange's end, nearer than the front flange's");
+    }
     assert_eq!(panel_at(2.4, -0.2, 12.0), Some(1), "a pick on the covered flange's end finds that one");
     assert_eq!(panel_at(-2.5, 0.0, 12.0), None, "a pick beyond the corner finds no edge");
     // The edge is flanged from like any other, the bend starting at it or inside it.

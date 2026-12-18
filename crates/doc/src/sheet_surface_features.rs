@@ -785,17 +785,19 @@ impl SurfaceSheet {
             let off = (q.z.clamp(0.0, t) - q.z).abs();
             // The straight edges of its outline, then the free stretches of its rips' edges (which
             // lie inside the outline, at the rips' laps).
-            let mut edges: Vec<(Vec2, Vec2, bool)> = std::iter::once(&panel.region.outer)
+            let mut edges: Vec<(Vec2, Vec2, bool, (Vec2, Vec2))> = std::iter::once(&panel.region.outer)
                 .chain(&panel.region.holes)
                 .flat_map(|l| &l.segs)
                 .filter_map(|s| match *s {
-                    Seg2::Line { a, b } => Some((a, b, true)),
+                    Seg2::Line { a, b } => Some((a, b, true, (a, b))),
                     _ => None,
                 })
                 .collect();
-            edges.extend(self.free_rip_stretches(i, at, reach).into_iter().map(|(a, b)| (a, b, false)));
-            for (a, b, own) in edges {
-                let s = Seg2::Line { a, b };
+            edges.extend(self.free_rip_stretches(i, at, reach).into_iter().map(|(a, b, shown)| (a, b, false, shown)));
+            for (a, b, own, shown) in edges {
+                // A pick is ranked by the edge as it stands (a lap that grows a panel ends past the
+                // outline the flange bends from).
+                let s = Seg2::Line { a: shown.0, b: shown.1 };
                 let d = s.point_at(s.closest_param(at).clamp(0.0, 1.0)).dist(at);
                 let dist = (d * d + off * off).sqrt();
                 // A free stretch lies along its own rip, at the rip's lap: there only a bend or
@@ -856,7 +858,7 @@ impl SurfaceSheet {
     /// its own (a cut took it). Each runs along that line with the panel's material on its left.
     /// Only a straight rip cut alike all along, between flat panels, is read (see [`lap_band`]);
     /// along any other the edge stays the rip's.
-    fn free_rip_stretches(&self, i: usize, at: Vec2, reach: f64) -> Vec<(Vec2, Vec2)> {
+    fn free_rip_stretches(&self, i: usize, at: Vec2, reach: f64) -> Vec<(Vec2, Vec2, (Vec2, Vec2))> {
         let t = self.sheet.thickness;
         let plane = |k: usize| self.sheet.panels.get(k).filter(|x| matches!(x.surface, Surface::Plane));
         let mut out = Vec::new();
@@ -885,8 +887,8 @@ impl SurfaceSheet {
                     (&band, reaches(&own.region, &band), reaches(&there.region, &other))
                 };
                 for (lo, hi) in less(&held, &met) {
-                    let (a, b) = (line.inner(lo), line.inner(hi));
-                    out.push(if band.way.perp().dot(band.into) > 0.0 { (a, b) } else { (b, a) });
+                    let ((a, b), (c, d)) = ((line.inner(lo), line.inner(hi)), (band.inner(lo), band.inner(hi)));
+                    out.push(if band.way.perp().dot(band.into) > 0.0 { (a, b, (c, d)) } else { (b, a, (d, c)) });
                 }
             }
         }
