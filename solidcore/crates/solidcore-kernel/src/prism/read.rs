@@ -132,6 +132,10 @@ impl Run<'_> {
     }
 }
 
+/// For a run's start and end, its vertex's height above the curve's end, and whether only the
+/// vertex's tolerance admits that end ([`sheet_pieces`]).
+pub type EndHeights = [(f64, bool); 2];
+
 /// One piece of an edge read exactly in a plane: a line, arc or single free-form segment, or a
 /// free-form curve of several spans as the one B-spline it is ([`PlanarSpline`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -450,7 +454,7 @@ pub fn sheet_pieces(
     tol: f64,
     vertices: [f64; 2],
     work: &mut usize,
-) -> Option<(Vec<Seg2>, [Option<f64>; 2])> {
+) -> Option<(Vec<Seg2>, EndHeights)> {
     let line = matches!(run.curve.kind(), CurveKind::Line(_));
     let ends = if line {
         vertices.map(|v| v.max(tol))
@@ -458,17 +462,22 @@ pub fn sheet_pieces(
         [tol; 2]
     };
     let pieces = read_pieces(k, run, frame, tol, ends, work, true, false)?;
-    let mut beyond = [None; 2];
-    if line {
-        let (ts, te) = run.ends_along();
-        for ((out, t), vertex) in beyond.iter_mut().zip([ts, te]).zip(run.ends) {
-            let end = run.curve.evaluate_point(k, t).ok()?;
-            if end.distance(vertex) > tol {
-                *out = Some(height(frame, vertex) - height(frame, end));
-            }
-        }
+    Some((pieces, end_heights(k, run, frame, tol)?))
+}
+
+/// For each end of `run`, in the order it runs: its vertex's height above the curve's end, and
+/// whether that is a line's end farther than `tol` from the vertex in space, which only the
+/// vertex's own tolerance admits.
+pub(super) fn end_heights(k: &Kernel, run: &Run, frame: &Frame, tol: f64) -> Option<EndHeights> {
+    let line = matches!(run.curve.kind(), CurveKind::Line(_));
+    let (ts, te) = run.ends_along();
+    let mut out = [(0.0, false); 2];
+    for ((out, t), vertex) in out.iter_mut().zip([ts, te]).zip(run.ends) {
+        let end = run.curve.evaluate_point(k, t).ok()?;
+        let lift = height(frame, vertex) - height(frame, end);
+        *out = (lift, line && end.distance(vertex) > tol);
     }
-    Some((pieces, beyond))
+    Some(out)
 }
 
 /// A line kind no longer than `tol`, which [`planar_pieces`] refuses, read as the line between

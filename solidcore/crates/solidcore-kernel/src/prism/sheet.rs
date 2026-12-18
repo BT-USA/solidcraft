@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use super::profile::{simple_loops_with_data, to_local, Loop2, Region2, Seg2};
-use super::read::{principal, sheet_pieces, short_line, Run};
+use super::read::{end_heights, principal, sheet_pieces, short_line, Run};
 use crate::error::{Result, SolidError};
 use crate::eval::Frame;
 use crate::geom::vector3d::Vec3;
@@ -428,18 +428,20 @@ pub fn weld_lines<T>(
     }
 }
 
-/// [`weld_lines`] at the tolerance `read` of each piece, then the corners whose line was read
-/// with an end farther from the vertex than that in space, admitted by the vertex's own
-/// (SolidCraft #24025). `lifts` says which ends those are, as the read decided it: for each
-/// piece's start and end, the vertex's height above the line. `corners` holds each vertex with
-/// its tolerance, `edges` each piece's edge tolerance. Such a corner must end up closed, within
-/// the vertex's tolerance in space, with no line moved further than its own edge's: two lines
-/// the weld leaves apart meet between their ends. `false` where it cannot, or is at a vertex the
-/// loop passes twice (splitting the loop there pairs other ends): the loop is not read.
+/// [`weld_lines`] at the tolerance `read` of each piece, then the corners where a line was read
+/// with an end farther than that from the vertex in space, admitted by the vertex's own
+/// (SolidCraft #24025). `lifts` holds, for each piece's start and end, the vertex's height above
+/// the curve's end and whether the read admitted it that way. `corners` holds each vertex with
+/// its tolerance, `edges` each piece's edge tolerance. Such a corner is judged in space, from
+/// the ends as read: it must close within the vertex's tolerance with no line's end moved
+/// further than its own edge's. Two lines meet at the vertex where that serves both, else
+/// between their ends in proportion to their tolerances; a line meets a curve at the curve's
+/// end. `false` where it cannot, or is at a vertex the loop passes twice (splitting the loop
+/// there pairs other ends): the loop is not read.
 pub fn weld_and_close<T>(
     segs: &mut [(Option<VertexId>, Seg2, T)],
     corners: &[Option<(Point2, f64)>],
-    lifts: &[[Option<f64>; 2]],
+    lifts: &[[(f64, bool); 2]],
     read: &[f64],
     edges: &[f64],
 ) -> bool {
@@ -473,15 +475,9 @@ pub fn weld_and_close<T>(
         else {
             continue;
         };
-        // judged as read: the weld may bring such an end back within the read tolerance
-        let Some(lift) = [lift_i, lift_j]
-            .into_iter()
-            .flatten()
-            .map(f64::abs)
-            .reduce(f64::max)
-        else {
+        if !(lift_i.1 || lift_j.1) {
             continue;
-        };
+        }
         // the split at a repeated vertex joins these ends to others, never checked here
         if corners
             .iter()
@@ -492,27 +488,24 @@ pub fn weld_and_close<T>(
             return false;
         }
         let (prev, next) = (*prev, *next);
-        let (p, q) = (prev.end(), next.start());
-        let at = if p == q {
-            p
-        } else {
-            let reach = tol_i + tol_j;
-            if !(matches!(prev, Seg2::Line { .. })
-                && matches!(next, Seg2::Line { .. })
-                && reach > 0.0)
-            {
-                return false;
-            }
-            p + (q - p) * (tol_i / reach)
+        // in the frame's coordinates, heights from the vertex's
+        let from_vertex = |q: Point2, lift: f64| Vec3::new(q.x, q.y, -lift);
+        let v = from_vertex(vertex, 0.0);
+        let p = from_vertex(raw_prev.end(), lift_i.0);
+        let q = from_vertex(raw_next.start(), lift_j.0);
+        let line = |s: &Seg2| matches!(s, Seg2::Line { .. });
+        let meet = match (line(raw_prev), line(raw_next)) {
+            (true, true) if p.distance(v) <= tol_i && q.distance(v) <= tol_j => v,
+            (true, true) if tol_i + tol_j > 0.0 => p + (q - p) * (tol_i / (tol_i + tol_j)),
+            (true, false) => q,
+            (false, true) => p,
+            _ => return false,
         };
-        let held = |s: &Seg2, from: Point2, tol: f64| {
-            !matches!(s, Seg2::Line { .. }) || from.distance(at) <= tol
-        };
-        let kept = |s: &Seg2, other: Point2| !matches!(s, Seg2::Line { .. }) || other != at;
-        let off = at.distance(vertex);
-        if !((off * off + lift * lift).sqrt() <= ball
-            && held(raw_prev, raw_prev.end(), tol_i)
-            && held(raw_next, raw_next.start(), tol_j)
+        let at = Point2::new(meet.x, meet.y);
+        let kept = |s: &Seg2, other: Point2| !line(s) || other != at;
+        if !(meet.distance(v) <= ball
+            && (!line(raw_prev) || meet.distance(p) <= tol_i)
+            && (!line(raw_next) || meet.distance(q) <= tol_j)
             && kept(&prev, prev.start())
             && kept(&next, next.end()))
         {
@@ -631,7 +624,7 @@ fn planar_face_regions_with_data<T: Clone>(
         for &count in &loops.edge_counts {
             let mut segs: Vec<(Option<VertexId>, Seg2, T)> = Vec::new();
             let mut tols: Vec<f64> = Vec::new();
-            let mut lifts: Vec<[Option<f64>; 2]> = Vec::new();
+            let mut lifts: Vec<[(f64, bool); 2]> = Vec::new();
             let mut edges: Vec<f64> = Vec::new();
             for (&e, o) in uses.by_ref().take(count) {
                 let forward = matches!(o, OrientType::Same);
@@ -656,16 +649,19 @@ fn planar_face_regions_with_data<T: Clone>(
                 let reach = [b.vertex(v0)?.tolerance, b.vertex(v1)?.tolerance];
                 let reach = if forward { reach } else { [reach[1], reach[0]] };
                 let read = sheet_pieces(k, &run, frame, tol, reach, &mut work)
-                    .or_else(|| short_line(k, &run, frame, tol).map(|s| (vec![s], [None; 2])))
+                    .or_else(|| {
+                        let s = short_line(k, &run, frame, tol)?;
+                        Some((vec![s], end_heights(k, &run, frame, tol)?))
+                    })
                     .ok_or_else(|| refused("an edge not read exactly in the plane"))?;
-                let (read, beyond) = read;
+                let (read, heights) = read;
                 // The callback's flag distinguishes one whole-edge segment from
                 // emitted subpieces; merged source sets cannot name each subpiece.
                 let whole = read.len() == 1;
                 // the first piece of the edge starts on the use's first vertex
                 let start = if forward { v0 } else { v1 };
                 tols.extend(std::iter::repeat_n(tol, read.len()));
-                lifts.extend(std::iter::repeat_n(beyond, read.len()));
+                lifts.extend(std::iter::repeat_n(heights, read.len()));
                 edges.extend(std::iter::repeat_n(edge::tolerance(b, e)?, read.len()));
                 segs.extend(
                     read.into_iter()

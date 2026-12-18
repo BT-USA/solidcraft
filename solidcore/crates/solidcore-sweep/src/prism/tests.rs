@@ -1690,7 +1690,7 @@ fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
     ));
     // within the vertex in the plane, but not in space
     let mut segs = [(None, line, ()), (None, up, ())];
-    let high = lifts.map(|ends| ends.map(|e| e.map(|_| 2.8e-5)));
+    let high = lifts.map(|ends| ends.map(|(_, admitted)| (2.8e-5, admitted)));
     assert!(!weld_and_close(
         &mut segs,
         &[None, vertex],
@@ -1747,15 +1747,16 @@ fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
         let top = p(-sign * 5.0, sign * 10.0);
         let (last, lift) = read_line(
             &k,
+            0.0,
             top,
             p(-sign * 9e-6, 0.0),
             [Vec3::new(top.x, top.y, 0.0), at],
             1e-5,
             [1e-5, 2.8e-5],
         );
-        assert_eq!(lift, [None, Some(5e-6)]);
+        assert_eq!(lift, [(0.0, false), (5e-6, true)]);
         [
-            ((None, arc, ()), [None; 2]),
+            ((None, arc, ()), [(5e-6, false); 2]),
             (
                 (
                     None,
@@ -1765,7 +1766,7 @@ fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
                     },
                     (),
                 ),
-                [None; 2],
+                [(5e-6, false); 2],
             ),
             ((None, last, ()), lift),
         ]
@@ -1781,21 +1782,53 @@ fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
     let at = Vec3::new(1.9e-5, 0.0, 8e-6);
     let (line, lift) = read_line(
         &k,
+        0.0,
         p(0.0, 5.0),
         p(0.0, 0.0),
         [Vec3::new(0.0, 5.0, 0.0), at],
         2e-5,
         [2e-5, 5.2e-5],
     );
-    assert_eq!(lift, [None, Some(8e-6)]);
+    assert_eq!(lift, [(0.0, false), (8e-6, true)]);
     let mut segs = [(None, line, ()), (None, arc_from(1.5e-5, 1.0), ())];
     assert!(!weld_and_close(
         &mut segs,
         &[None, Some((p(at.x, at.y), 5.2e-5))],
-        &[lift, [None; 2]],
+        &[lift, [(8e-6, false); 2]],
         &[2e-5; 2],
         &[1e-5; 2]
     ));
+    // two lines at different heights, each 9e-6 from the vertex in the plane and 12e-6 in
+    // space: both admitted, but their ends are 24e-6 apart, past the 20e-6 they reach together
+    let at = Vec3::new(9e-6, 0.0, 0.0);
+    let read = |z: f64, a: Point2, b: Point2, ends: [Vec3; 2], vertices| {
+        read_line(&k, z, a, b, ends, 1e-5, vertices)
+    };
+    for (z, meets) in [(8e-6, false), (3e-6, true)] {
+        let (first, lift_i) = read(
+            z,
+            p(0.0, 5.0),
+            p(0.0, 0.0),
+            [Vec3::new(0.0, 5.0, 0.0), at],
+            [1e-5, 1.3e-5],
+        );
+        let (second, lift_j) = read(
+            -z,
+            p(1.8e-5, 0.0),
+            p(5.0, 0.0),
+            [at, Vec3::new(5.0, 0.0, 0.0)],
+            [1.3e-5, 1e-5],
+        );
+        let mut segs = [(None, first, ()), (None, second, ())];
+        let closed = weld_and_close(
+            &mut segs,
+            &[None, Some((p(at.x, at.y), 1.3e-5))],
+            &[lift_i, lift_j],
+            &[1e-5; 2],
+            &[1e-5; 2],
+        );
+        assert_eq!(closed, meets, "{z}");
+    }
 }
 
 /// The ends of `segs`, lines of the plane `z = 0`, that are farther than `tol` from their
@@ -1804,29 +1837,29 @@ fn in_plane<const N: usize>(
     segs: &[(Option<crate::topology::VertexId>, Seg2, ()); N],
     corners: &[Option<(Point2, f64)>; N],
     tol: f64,
-) -> [[Option<f64>; 2]; N] {
+) -> [[(f64, bool); 2]; N] {
     std::array::from_fn(|i| {
         let s = segs[i].1;
         let line = matches!(s, Seg2::Line { .. });
         [(s.start(), i), (s.end(), (i + 1) % N)].map(|(end, j)| {
-            corners[j]
-                .filter(|(v, _)| line && end.distance(*v) > tol)
-                .map(|_| 0.0)
+            let admitted = corners[j].is_some_and(|(v, _)| line && end.distance(v) > tol);
+            (0.0, admitted)
         })
     })
 }
 
-/// The line from `a` to `b` in the plane `z = 0` as a sheet's edge is read against its vertices
-/// `ends`, with `tol` and the vertices' tolerances.
+/// The line from `a` to `b` at height `z` as a sheet's edge is read against its vertices
+/// `ends`, with `tol` and the vertices' tolerances. `z` lifts the line off the plane.
 fn read_line(
     k: &Kernel,
+    z: f64,
     a: Point2,
     b: Point2,
     ends: [Vec3; 2],
     tol: f64,
     vertices: [f64; 2],
-) -> (Seg2, [Option<f64>; 2]) {
-    let curve = curve_on_frame(k, &xy(), 0.0, &Seg2::Line { a, b }).unwrap();
+) -> (Seg2, [(f64, bool); 2]) {
+    let curve = curve_on_frame(k, &xy(), z, &Seg2::Line { a, b }).unwrap();
     let mut run = run(k, &curve, curve.natural_interval(), true);
     run.ends = ends;
     let (pieces, lifts) = sheet_pieces(k, &run, &xy(), tol, vertices, &mut 1_000).unwrap();
