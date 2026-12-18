@@ -570,10 +570,73 @@ fn face_plane(k: &Kernel, target: &Brep, f: FaceId) -> Result<Option<(Point3, Ve
     }
 }
 
-/// Whether `curve` meets the plane through `q` with normal `n` only at its two ends: after the
-/// leading and trailing stretches within `tol` of the plane, what is left of it stands off the
-/// plane by more than `tol` throughout, on one side. A curve that crosses the plane, or
-/// touches it, between its ends is met there as well.
+/// How a stretch of a curve lies against a plane, from its control points' hull alone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Stand {
+    /// Further than `tol` off the plane on its positive side throughout.
+    Above,
+    /// Further than `tol` off the plane on its negative side throughout.
+    Below,
+    /// Within `tol` of the plane throughout.
+    Within,
+    /// The hull does not settle it.
+    Open,
+}
+
+/// How the stretch `[t0, t1]` of `curve` (a trimmed copy, so its control polygon is the
+/// stretch's own) lies against the plane through `q` with unit normal `n`, with `tol`: the
+/// signed distance to a plane is linear, so a B-spline with positive weights lies between
+/// its control points' least and greatest, counted out by `1024 eps` of the largest
+/// coordinate for the trim's and the dot product's rounding. `None` for a curve kind
+/// [`hull_points`] cannot bound, or one that will not trim.
+fn stand_over(
+    k: &Kernel,
+    curve: &Curve,
+    (t0, t1): (f64, f64),
+    q: Point3,
+    n: Vec3,
+    tol: f64,
+) -> Result<Option<Stand>> {
+    let mut piece = curve.copy(k)?;
+    let mut ivl = crate::geom::extent1d::Extent1d::from_min_max(t0, t1);
+    if ivl != piece.natural_interval() {
+        piece.trim(
+            k,
+            &mut ivl,
+            crate::nurbs::b_spline_curve_n_lib::TrimMode::Notify,
+        )?;
+    }
+    let Some((points, scale)) = hull_points(&piece) else {
+        return Ok(None);
+    };
+    let margin = 1024.0 * f64::EPSILON * smos_max(scale, coordinate_scale(q));
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in points {
+        let d = (p - q).dot(n);
+        if !d.is_finite() {
+            return Ok(None);
+        }
+        lo = lo.min(d);
+        hi = hi.max(d);
+    }
+    Ok(Some(if lo - margin > tol {
+        Stand::Above
+    } else if hi + margin < -tol {
+        Stand::Below
+    } else if lo + margin >= -tol && hi - margin <= tol {
+        Stand::Within
+    } else {
+        Stand::Open
+    }))
+}
+
+/// Whether `curve` meets the plane through `q` with unit normal `n` only at its two ends:
+/// along it, a stretch within `tol` of the plane (or not settled) at each end, and between
+/// them every stretch further than `tol` off the plane, all on one side. The curve is cut
+/// at its middle where its control polygon leaves a stretch open, down to 24 halvings, and
+/// each stretch is judged by that polygon alone (a B-spline lies in its hull), so a crossing
+/// or a touch inside, however narrow, leaves a stretch open or on the other side. `false`
+/// when it cannot tell, which keeps the edge's imprint on the face.
 fn meets_plane_only_at_ends(
     k: &Kernel,
     curve: &Curve,
@@ -581,23 +644,34 @@ fn meets_plane_only_at_ends(
     n: Vec3,
     tol: f64,
 ) -> Result<bool> {
-    const SAMPLES: u32 = 64;
+    const HALVINGS: u32 = 24;
     let span = curve.natural_interval();
-    let mut offsets: Vec<f64> = Vec::new();
-    for i in 0..=SAMPLES {
-        let p = curve.evaluate_point(k, span.evaluate(f64::from(i) / f64::from(SAMPLES)))?;
-        offsets.push((p - q).dot(n));
+    let mut leaves: Vec<Stand> = Vec::new();
+    let mut work: Vec<(f64, f64, u32)> = vec![(span.min(), span.max(), 0)];
+    // depth first, the later half pushed first, so the leaves come in curve order
+    while let Some((t0, t1, depth)) = work.pop() {
+        let Some(stand) = stand_over(k, curve, (t0, t1), q, n, tol)? else {
+            return Ok(false);
+        };
+        if stand == Stand::Open && depth < HALVINGS {
+            let mid = 0.5 * (t0 + t1);
+            work.push((mid, t1, depth + 1));
+            work.push((t0, mid, depth + 1));
+        } else {
+            leaves.push(stand);
+        }
     }
-    let first = offsets.iter().position(|d| d.abs() > tol);
-    let last = offsets.iter().rposition(|d| d.abs() > tol);
+    let edge_stretch = |s: &Stand| matches!(s, Stand::Within | Stand::Open);
+    let first = leaves.iter().position(|s| !edge_stretch(s));
+    let last = leaves.iter().rposition(|s| !edge_stretch(s));
     let (Some(first), Some(last)) = (first, last) else {
         return Ok(false);
     };
-    let Some(inner) = offsets.get(first..=last) else {
+    let Some(inner) = leaves.get(first..=last) else {
         return Ok(false);
     };
-    let side = inner.first().copied().unwrap_or(0.0).signum();
-    Ok(inner.iter().all(|d| d.abs() > tol && d.signum() == side))
+    let side = inner.first().copied().unwrap_or(Stand::Open);
+    Ok(inner.iter().all(|&s| s == side))
 }
 
 /// What a move of an edge onto its crease leaves to the trim: geometry that no longer
@@ -4356,6 +4430,49 @@ mod tests {
             knots,
         );
         assert!(!meets_plane_only_at_ends(&k, &touching, q, n, tol).unwrap());
+    }
+
+    /// #32030 review: a quadratic B-spline whose samples at `j / 64` all match the rising
+    /// curve above (`z = 8 tol t (1 - t)` over `x = t`, off the plane by `4 tol` at the middle)
+    /// but which dips through the plane between two of them, `z = -2.00055 tol` at `259 / 512`,
+    /// and is back to `3.9978 tol` at `131 / 256`. Samples miss it; the control polygon of a
+    /// narrow stretch does not.
+    #[test]
+    fn a_narrow_dip_through_the_plane_between_samples_is_not_met_at_its_ends_only() {
+        let k = Kernel::default();
+        let tol = 4e-5;
+        let (q, n) = (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let knots: Vec<f64> = [
+            0.0, 0.0, 0.0, 128.0, 129.0, 130.0, 131.0, 256.0, 256.0, 256.0,
+        ]
+        .iter()
+        .map(|u| u / 256.0)
+        .collect();
+        let pts: Vec<(f64, f64, f64)> = (0..7)
+            .map(|i| {
+                let (a, b) = (knots[i + 1], knots[i + 2]);
+                let dip = if i == 3 { 8.0 } else { 0.0 };
+                (
+                    0.5 * (a + b),
+                    0.0,
+                    tol * (8.0 * (a + b - 2.0 * a * b) - dip),
+                )
+            })
+            .collect();
+        let c = quadratic(&pts, knots);
+        let at = |t: f64| c.evaluate_point(&k, t).unwrap().z / tol;
+        assert!((at(0.5) - 4.0).abs() < 1e-9, "z/tol at 1/2: {}", at(0.5));
+        assert!(
+            (at(259.0 / 512.0) + 2.00055).abs() < 1e-4,
+            "dip {}",
+            at(259.0 / 512.0)
+        );
+        assert!(
+            (at(131.0 / 256.0) - 3.9978).abs() < 1e-3,
+            "back {}",
+            at(131.0 / 256.0)
+        );
+        assert!(!meets_plane_only_at_ends(&k, &c, q, n, tol).unwrap());
     }
 
     /// The ends of `c` over its natural interval.
