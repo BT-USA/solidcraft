@@ -64,20 +64,6 @@ fn marked_by(app: &mut SolveApp, draw: fn(&mut SolveApp, &mut egui::Ui), prefix:
 }
 
 #[test]
-fn a_flange_through_a_wall_warning_is_translated_in_the_timeline() {
-    crate::i18n::install();
-    let _language = solidcraft_ui_text::scope("de");
-    let warning = "the flange \"Rim\" runs through \"Back wall\" of the same sheet";
-    let shown = crate::i18n::tr_diagnostic(warning);
-    assert_ne!(shown, warning);
-    assert!(shown.contains("\"Rim\"") && shown.contains("\"Back wall\"") && !shown.contains("runs through"), "{shown}");
-    let other = warning.replace("Back wall", "Side wall");
-    let both = crate::i18n::tr_diagnostic(&format!("An earlier note; {warning}; {other}; a later note"));
-    assert!(!both.contains("runs through") && both.starts_with("An earlier note; ") && both.ends_with("; a later note"), "{both}");
-    assert!(both.contains("\"Back wall\"") && both.contains("\"Side wall\""), "{both}");
-}
-
-#[test]
 fn a_failed_feature_is_marked_in_the_bottom_timeline() {
     let mut app = failing_sample();
     let want = features(&app);

@@ -7423,68 +7423,10 @@ mod tests {
     }
 }
 
-const FLANGE_THROUGH: [&str; 3] = ["the flange \"", "\" runs through \"", "\" of the same sheet"];
-
 /// The warning of an edge flange `flange` that runs through `other`, a part of the same sheet.
+/// The names stay as they are: a rename and the evaluation cache look for a feature's name in its
+/// neighbours' warnings, so a changed spelling would be missed. The text is shown in English in
+/// every language, as nothing may cut names out of it again.
 pub(crate) fn flange_through_warning(flange: &str, other: &str) -> String {
-    let [head, middle, tail] = FLANGE_THROUGH;
-    // The names stay as they are: a rename and the evaluation cache look for a feature's name in
-    // its neighbours' warnings, so a changed spelling would be missed.
-    format!("{head}{flange}{middle}{other}{tail}")
-}
-
-/// A flange's run-through warning ([`flange_through_warning`]) read back from its text: the text
-/// before it (other notes of the same feature), the flange, what it runs through, and the text
-/// after it. `None` for any other text.
-pub fn flange_through_parts(text: &str) -> Option<(&str, &str, &str, &str)> {
-    let [head, middle, tail] = FLANGE_THROUGH;
-    // A name may hold the words the warning is built from. The warning ends a note (at the end of
-    // the text or before "; "), so the first such end is the warning's; and inside it a reading
-    // counts only when it is the one way to split the text. An ambiguous text is left whole, in
-    // English, rather than cut in the wrong place.
-    for (t, _) in text.match_indices(tail) {
-        let (Some(start), Some(after)) = (text.get(..t), text.get(t + tail.len()..)) else { continue };
-        if !(after.is_empty() || after.starts_with("; ")) {
-            continue;
-        }
-        let mut found = None;
-        for (m, _) in start.match_indices(middle) {
-            let (Some(rest), Some(other)) = (start.get(..m), start.get(m + middle.len()..)) else { continue };
-            for (h, _) in rest.match_indices(head) {
-                let (Some(before), Some(flange)) = (rest.get(..h), rest.get(h + head.len()..)) else { continue };
-                if found.replace((before, flange, other, after)).is_some() {
-                    return None;
-                }
-            }
-        }
-        return found;
-    }
-    None
-}
-
-#[cfg(test)]
-mod flange_through_tests {
-    use super::{flange_through_parts, flange_through_warning};
-
-    #[test]
-    fn a_name_with_quotes_is_read_back_whole() {
-        // A name may hold what the text around it is made of (#28885).
-        let text = flange_through_warning("Lip \"A\" of the same sheet", "Side \"runs through\" wall");
-        let (before, flange, other, after) = flange_through_parts(&text).expect("the warning is read back");
-        assert_eq!((before, after), ("", ""));
-        assert_eq!(flange, "Lip \"A\" of the same sheet");
-        assert_eq!(other, "Side \"runs through\" wall");
-        let plain = flange_through_warning("Rim", "Back wall");
-        assert_eq!(flange_through_parts(&format!("note; {plain}; later")), Some(("note; ", "Rim", "Back wall", "; later")));
-        // A wall named like the end of the warning: the end that closes the note is the one used.
-        let text = flange_through_warning("Rim", "Lip \"A\" of the same sheet");
-        assert_eq!(flange_through_parts(&text), Some(("", "Rim", "Lip \"A\" of the same sheet", "")));
-    }
-
-    #[test]
-    fn a_text_that_splits_two_ways_is_left_whole() {
-        // Two readings cannot be told apart, so none is taken: the warning stays whole, in English.
-        let text = flange_through_warning("Rim", "Wall \"A\" runs through \"B\"");
-        assert_eq!(flange_through_parts(&text), None);
-    }
+    format!("the flange \"{flange}\" runs through \"{other}\" of the same sheet")
 }
