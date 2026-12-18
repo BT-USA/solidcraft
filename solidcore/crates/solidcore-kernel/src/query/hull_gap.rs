@@ -559,9 +559,9 @@ mod tests {
     }
 
     #[test]
-    fn a_weighted_curve_that_runs_out_of_halvings_below_an_apex_is_still_bounded() {
-        // Weights so far apart that the halvings run out with leaves below the apex, and the
-        // curve 0.7 off the cone close to its end.
+    fn a_weighted_curve_from_below_an_apex_is_found_past_the_limit_at_its_end() {
+        // Weights so far apart that the curve's peak, 0.7 off the cone, lies close to its end,
+        // and it starts below the cone's apex.
         let cone = HullSurface::Round {
             origin: v(0.0, 0.0, 0.0),
             x: v(1.0, 0.0, 0.0),
