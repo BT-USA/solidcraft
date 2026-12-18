@@ -1152,13 +1152,33 @@ fn extent_raw(
                 points = points.max(needed as usize);
             }
             let mut samples: Vec<(f64, [f64; 2], [bool; 2], usize)> = Vec::new();
-            for k in 0..=points {
-                let f = k as f64 / points as f64;
-                let t = if *forward {
-                    t0 * (1.0 - f) + t1 * f
-                } else {
-                    t1 * (1.0 - f) + t0 * f
-                };
+            let mut params: Vec<f64> = (0..=points)
+                .map(|k| {
+                    let f = k as f64 / points as f64;
+                    if *forward {
+                        t0 * (1.0 - f) + t1 * f
+                    } else {
+                        t1 * (1.0 - f) + t0 * f
+                    }
+                })
+                .collect();
+            // (not upstream) A corner on a pole or an apex is at a knot: sampled there too, the
+            // loop is seen to pass it whatever the knot spacing.
+            if let Some(spline) = exact {
+                let up = params.first() <= params.last();
+                let mut knots = spline.knots().to_vec();
+                knots.dedup();
+                params.extend(knots.into_iter().filter(|k| {
+                    *k > lowest
+                        && *k < highest
+                        && at(*k, None).is_some_and(|q| {
+                            eval.pole_within(q, reach)
+                                .is_ok_and(|p| p.iter().any(|p| *p))
+                        })
+                }));
+                params.sort_by(|a, b| if up { a.total_cmp(b) } else { b.total_cmp(a) });
+            }
+            for t in params {
                 // Where the spline turns too far between two samples, the nearest turn to
                 // the last one is not this one's: it is followed along the curve.
                 let near = match (exact, samples.last(), prev) {
