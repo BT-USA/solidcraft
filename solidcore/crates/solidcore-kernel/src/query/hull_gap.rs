@@ -70,7 +70,7 @@ pub enum HullCurve<'a> {
 /// A control point, homogeneous `[x w, y w, z w, w]`.
 type H = [f64; 4];
 
-/// Halvings after which the pieces left keep the bound they have.
+/// Halvings of one piece after which its parts keep the bound they have.
 const PIECES: usize = 4096;
 /// How far past a value reached (or `enough`) a piece's bound may stay.
 const SLACK: f64 = 1.01;
@@ -314,7 +314,8 @@ fn pieces(curve: &HullCurve, interval @ [t0, t1]: [f64; 2]) -> Option<Vec<Vec<H>
 /// past `over` that the curve reaches is returned as it is. A piece whose halvings run out keeps
 /// its looser bound, past `over` too: the gap is then too near `over` to tell apart from it.
 /// `None` where there is no bound: a surface without an axis, a weight not positive, a spline
-/// with no more control points than its degree, or a curve past a cone's apex.
+/// with no more control points than its degree, or a curve past a cone's apex (unless another
+/// part of it is past `over`).
 #[must_use]
 pub fn hull_gap_bound(
     surface: &HullSurface,
@@ -331,44 +332,67 @@ pub fn hull_gap_bound(
     {
         return None;
     }
-    let mut reached = enough;
     let mut out = 0.0f64;
+    let mut unknown = false;
     for first in todo {
-        // Each piece has its own halvings, so the order of the pieces (the direction the curve
-        // runs) does not decide which of them is left loose.
-        let (mut own, mut halved) = (vec![first], 0);
-        while let Some(piece) = own.pop() {
-            for end in [piece.first(), piece.last()].into_iter().flatten() {
-                reached = reached.max(on.at(point(*end))?);
+        // Each piece is halved a whole level at a time, on its own count and by its own points,
+        // so the direction the curve runs does not decide which part of it is left loose.
+        let (mut level, mut halved, mut reached) = (vec![first], 0, enough);
+        while !level.is_empty() {
+            let mut beyond = false;
+            for end in level.iter().flat_map(|p| [p.first(), p.last()]).flatten() {
+                match on.at(point(*end)) {
+                    Some(d) => reached = reached.max(d),
+                    None => beyond = true,
+                }
             }
             // Past `over` the caller's limit is broken whatever the bound would come to.
             if reached > over {
                 return Some(reached);
             }
-            let bound = on.over(&piece)?;
-            // A bound past `over` over a curve not found there decides nothing: halve on.
-            if bound <= (SLACK * reached).min(over) || halved >= PIECES {
-                out = out.max(bound);
-                continue;
+            // A point of the curve past a cone's apex: no bound for it, but the other pieces
+            // may still be past `over`.
+            if beyond {
+                unknown = true;
+                break;
             }
-            halved += 1;
-            // de Casteljau at the middle: the first points of each row, and the last.
-            let mut row = piece;
-            let (mut left, mut right) = (Vec::new(), Vec::new());
-            while let (Some(&a), Some(&b)) = (row.first(), row.last()) {
-                left.push(a);
-                right.push(b);
-                row = row
-                    .iter()
-                    .zip(row.iter().skip(1))
-                    .map(|(&a, &b)| mix(a, b, 0.5))
-                    .collect();
+            let last = halved + level.len() > PIECES;
+            let mut next = Vec::new();
+            for piece in level {
+                match on.over(&piece) {
+                    // A bound past `over` where the curve is not found decides nothing.
+                    Some(bound) if bound <= (SLACK * reached).min(over) || last => {
+                        out = out.max(bound);
+                    }
+                    None if last => unknown = true,
+                    // Loose, or its hull alone reaches past the apex: halve.
+                    _ => {
+                        halved += 1;
+                        next.extend(halves(piece));
+                    }
+                }
             }
-            right.reverse();
-            own.extend([right, left]);
+            level = next;
         }
     }
-    Some(out)
+    (!unknown).then_some(out)
+}
+
+/// The two halves of a piece, by de Casteljau at the middle: the first points of each row, and
+/// the last.
+fn halves(mut row: Vec<H>) -> [Vec<H>; 2] {
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    while let (Some(&a), Some(&b)) = (row.first(), row.last()) {
+        left.push(a);
+        right.push(b);
+        row = row
+            .iter()
+            .zip(row.iter().skip(1))
+            .map(|(&a, &b)| mix(a, b, 0.5))
+            .collect();
+    }
+    right.reverse();
+    [left, right]
 }
 
 #[cfg(test)]
@@ -476,6 +500,39 @@ mod tests {
                 bound.is_some_and(|b| b > 2.0 / 3.0 && b < 0.675501),
                 "{bound:?}"
             );
+            points.reverse();
+        }
+    }
+
+    #[test]
+    fn a_hull_past_a_cones_apex_does_not_hide_the_rest_of_the_curve() {
+        // A cone narrowing to its apex below; the first span's control points reach past the
+        // apex, the curve does not, and only the second span is past the limit.
+        let cone = HullSurface::Round {
+            origin: v(0.0, 0.0, 0.0),
+            x: v(1.0, 0.0, 0.0),
+            y: v(0.0, 1.0, 0.0),
+            radius: 1.0,
+            half_angle: Some(std::f64::consts::FRAC_PI_4),
+        };
+        let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+        let a = 2.34 * std::f64::consts::SQRT_2;
+        let mut points = [
+            [1.0, -0.003, 0.0, 1.0],
+            [-0.1, -0.002, -1.1, 1.0],
+            [3.0, -0.001, 2.0, 1.0],
+            [4.0, 0.0, 3.0, 1.0],
+            [5.0 + a, 0.0, 4.0, 1.0],
+            [6.0 - a, 0.0, 5.0, 1.0],
+            [7.0, 0.0, 6.0, 1.0],
+        ];
+        for _ in 0..2 {
+            let spline = HullCurve::Spline {
+                knots: &knots,
+                points: &points,
+            };
+            let bound = hull_gap_bound(&cone, &spline, [0.0, 2.0], [0.658125, 2.0 / 3.0]);
+            assert!(bound.is_some_and(|b| b > 2.0 / 3.0), "{bound:?}");
             points.reverse();
         }
     }
