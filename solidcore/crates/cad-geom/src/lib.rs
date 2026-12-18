@@ -46,6 +46,7 @@ pub mod mesh_qualification;
 pub mod numbered;
 pub mod path;
 pub mod placed_copy;
+pub mod placed_face;
 pub mod placement3;
 pub mod planar;
 pub mod plane_geom;

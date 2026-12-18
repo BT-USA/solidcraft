@@ -2020,26 +2020,12 @@ pub fn regions_overlap(_a: &Region2, _b: &Region2, _eps: f64) -> Option<bool> {
     unanswered("regions_overlap", None)
 }
 
-/// A planar face in space, as `solidcraft_kernel_solidcore::PlacedFace`.
-#[derive(Clone, Copy, Debug)]
-pub struct PlacedFace<'a> {
-    pub origin: Vec3,
-    pub u: Vec3,
-    pub v: Vec3,
-    pub out: Vec3,
-    pub region: &'a Region2,
-}
+pub use cad_geom::placed_face::PlacedFace;
 
 /// Whether two planar faces lie on each other: counted, and not decided, in the stub build.
 #[must_use]
 pub fn placed_faces_lap(_a: &PlacedFace<'_>, _b: &PlacedFace<'_>, _tol: f64) -> Option<bool> {
     unanswered("placed_faces_lap", None)
-}
-
-/// The plane to cut a planar face along an edge across it: counted, and none, in the stub build.
-#[must_use]
-pub fn seam_split_plane(_edge: [Vec3; 3], _normal: Vec3, _rim: &[[Vec3; 3]], _near: f64) -> Option<Plane> {
-    unanswered("seam_split_plane", None)
 }
 
 /// `a` combined with `b` by `op`.

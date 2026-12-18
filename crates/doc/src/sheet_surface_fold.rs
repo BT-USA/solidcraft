@@ -12,7 +12,8 @@ use cad_geom::det::DetMath;
 use solidcraft_geom::prelude::*;
 use std::sync::Arc;
 
-use cad_values::{Loop2, Region2, Seg2, Vec2, Vec3};
+use cad_geom::placed_face::wall_faces;
+use cad_values::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 use solidcraft_feature_sheet_metal::{Bent, Development, Fold, Query, Rigid3};
 use solidcraft_geom::LINEAR_TOL;
 use solidcraft_kernel::api::topology::TopoLoop;
@@ -351,7 +352,7 @@ fn united(parts: &[(Body, Vec<Option<String>>)]) -> Result<(Body, Vec<Option<Str
                     if body.faces_within(edge[1], near)?.iter().all(|&(f, _)| f != k) {
                         continue;
                     }
-                    let Some(tool) = kernel::seam_split_plane(edge, normal.vec(), &edges_of(&Query::of(&body), k), near) else { continue };
+                    let Some(tool) = cut_along(&body, k, edge, normal.vec(), near)? else { continue };
                     cut = Some(kernel::split_faces_with_map(&body, &[k], &SplitTool::Plane(tool))?);
                     break 'seams;
                 }
@@ -397,6 +398,20 @@ fn united(parts: &[(Body, Vec<Option<String>>)]) -> Result<(Body, Vec<Option<Str
     Ok((body, names))
 }
 
+/// The plane to cut face `k` of `body` along, where `edge` is straight and runs across it: its
+/// middle is farther than `near` from each of the face's own edges. `normal` is the face's.
+fn cut_along(body: &Body, k: usize, edge: [Vec3; 3], normal: Vec3, near: f64) -> Result<Option<Plane>> {
+    for l in Query::of(body).face_loops(k).unwrap_or_default() {
+        let TopoLoop::Edges(rim) = l else { continue };
+        for oe in rim {
+            if kernel::edge_distance(body, oe.0 as usize, edge[1])?.is_some_and(|d| d <= near) {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(cad_geom::placed_face::seam_plane(edge, normal, near))
+}
+
 /// The ends and middle of each edge of face `f`.
 fn edges_of(q: &Query, f: usize) -> Vec<[Vec3; 3]> {
     let mut out = Vec::new();
@@ -437,21 +452,17 @@ fn laps(f: &Folded<'_>, cells: &[Cell], work: &mut FlatWork) -> Result<Vec<(usiz
         else {
             continue;
         };
-        let (u, v, n) = (x - o, y - o, z - o);
         let region = Region2 { outer: Loop2 { segs: c.outer.clone() }, holes: c.holes.iter().map(|h| Loop2 { segs: h.clone() }).collect() };
-        walls.push((panel, region, u, v, [(o, -n), (o + n * f.t, n)]));
+        walls.push((panel, region, [o, x, y, z]));
     }
     work.charge(walls.len().saturating_mul(walls.len()).saturating_mul(64))?;
     let mut found = Vec::new();
-    for (i, (p, a, au, av, a_faces)) in walls.iter().enumerate() {
-        for (q, b, bu, bv, b_faces) in walls.iter().skip(i + 1) {
+    for (i, (p, a, a_at)) in walls.iter().enumerate() {
+        for (q, b, b_at) in walls.iter().skip(i + 1) {
             let lapped = p != q
-                && a_faces.iter().any(|&(origin, out)| {
-                    let face = kernel::PlacedFace { origin, u: *au, v: *av, out, region: a };
-                    b_faces.iter().any(|&(origin, out)| {
-                        kernel::placed_faces_lap(&face, &kernel::PlacedFace { origin, u: *bu, v: *bv, out, region: b }, LAP_TOL) == Some(true)
-                    })
-                });
+                && wall_faces(a, *a_at, f.t)
+                    .iter()
+                    .any(|a| wall_faces(b, *b_at, f.t).iter().any(|b| kernel::placed_faces_lap(a, b, LAP_TOL) == Some(true)));
             if lapped {
                 found.push((*p, *q));
             }
@@ -1138,6 +1149,26 @@ mod tests {
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Region2 {
         let pts = [Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)];
         Region2 { outer: Loop2::polygon(&pts).ccw(), holes: Vec::new() }
+    }
+
+    #[test]
+    fn a_seam_inside_a_curved_rim_is_across_the_face() {
+        let half = Region2 {
+            outer: Loop2 {
+                segs: vec![
+                    cad_values::Seg2::Arc { center: Vec2::ZERO, radius: 2.0, start: 0.0, sweep: std::f64::consts::PI },
+                    cad_values::Seg2::Line { a: Vec2::new(-2.0, 0.0), b: Vec2::new(2.0, 0.0) },
+                ],
+            },
+            holes: Vec::new(),
+        };
+        let body = kernel::extrude_planar_regions(&cad_values::Plane::XY, &[half], 0.0, 2.0).unwrap();
+        let top = body.faces_within(Vec3::new(0.0, 1.0, 2.0), 1e-7).unwrap().first().unwrap().0;
+        let seam = [Vec3::new(2.0, 0.0, 2.0), Vec3::new(1.0, 1.0, 2.0), Vec3::new(0.0, 2.0, 2.0)];
+        assert!(cut_along(&body, top, seam, Vec3::Z, 1e-7).unwrap().is_some());
+        // A seam along the straight side is round the face, not across it.
+        let side = [Vec3::new(-2.0, 0.0, 2.0), Vec3::new(0.0, 0.0, 2.0), Vec3::new(2.0, 0.0, 2.0)];
+        assert!(cut_along(&body, top, side, Vec3::Z, 1e-7).unwrap().is_none());
     }
 
     /// A 100 × 60 base and a 20 mm flange, joined along x by a 90° bend (2 mm sheet, inside radius
