@@ -108,6 +108,26 @@ fn corner_tail_message(reason: solidcraft_feature_sheet_metal::CornerTailRefusal
     }
 }
 
+/// A flat panel of a folded sheet: where it sits, its regions, and the box around its solid.
+struct CornerPanel {
+    frame: Rigid3,
+    regions: Vec<Region2>,
+    bounds: solidcraft_geom::Aabb3,
+}
+
+impl CornerPanel {
+    /// The solids of the panel: each region extruded by the sheet's thickness.
+    fn solids(&self, thickness: f64) -> Result<Vec<solidcraft_kernel::Body>> {
+        let plane =
+            Plane::new(self.frame.shift, self.frame.x, self.frame.y).ok_or_else(|| DocError::Invalid("a corner panel has no plane".into()))?;
+        let mut made = Vec::new();
+        for region in &self.regions {
+            made.push(solidcraft_kernel::extrude_planar_regions(&plane, std::slice::from_ref(region), 0.0, thickness)?);
+        }
+        Ok(made)
+    }
+}
+
 fn panel_overlap(first: &[solidcraft_kernel::Body], second: &[solidcraft_kernel::Body]) -> Result<f64> {
     let mut volume = 0.0;
     for left in first {
@@ -775,13 +795,27 @@ impl SurfaceSheet {
             return Ok(Vec::new());
         }
         let dev = self.develop().map_err(|e| DocError::Invalid(e.to_string()))?;
-        let solids = self.corner_panel_solids(&dev)?;
+        let parts = self.corner_panel_parts(&dev)?;
+        // A panel's solid is made when a pair needs it, and only a pair whose boxes meet is
+        // measured: a boolean for every pair of a long run of flanges is what made the check slow.
+        let mut solids: Vec<Option<Vec<solidcraft_kernel::Body>>> = (0..parts.len()).map(|_| None).collect();
         let mut through = Vec::new();
         for (panel, candidates) in pairs {
-            let Some(mine) = solids.get(panel) else { continue };
+            let Some(Some(mine)) = parts.get(panel) else { continue };
             for other in candidates {
-                let Some(theirs) = solids.get(other) else { continue };
-                let volume = panel_overlap(mine, theirs)?;
+                let Some(Some(theirs)) = parts.get(other) else { continue };
+                if !mine.bounds.meets(&theirs.bounds) {
+                    continue;
+                }
+                for index in [panel, other] {
+                    if solids.get(index).is_some_and(Option::is_none)
+                        && let Some(Some(part)) = parts.get(index)
+                    {
+                        solids[index] = Some(part.solids(self.sheet.thickness)?);
+                    }
+                }
+                let (Some(Some(a)), Some(Some(b))) = (solids.get(panel), solids.get(other)) else { continue };
+                let volume = panel_overlap(a, b)?;
                 if volume > 1e-9_f64.max(volume * 1e-9) {
                     through.push((panel, other));
                 }
@@ -791,25 +825,45 @@ impl SurfaceSheet {
     }
 
     fn corner_panel_solids(&self, dev: &Development) -> Result<Vec<Vec<solidcraft_kernel::Body>>> {
+        self.corner_panel_parts(dev)?
+            .iter()
+            .map(|part| part.as_ref().map_or_else(|| Ok(Vec::new()), |part| part.solids(self.sheet.thickness)))
+            .collect()
+    }
+
+    /// Each flat panel's region and its place in the folded sheet, with the box around the solid
+    /// it makes, a little grown: a panel's solid is extruded from its region, so the box needs no
+    /// solid. Arcs of the outline are taken to 1e-3, far inside the growth.
+    fn corner_panel_parts(&self, dev: &Development) -> Result<Vec<Option<CornerPanel>>> {
         use crate::sheet_surface::Piece;
 
         let folded = crate::sheet_surface_convert::fold_onto(&self.sheet, dev, &self.places)?;
-        let mut solids = vec![Vec::new(); self.sheet.panels.len()];
+        let mut parts: Vec<Option<CornerPanel>> = (0..self.sheet.panels.len()).map(|_| None).collect();
         for (piece, region) in crate::sheet_surface::pieces(dev, &[], &[], &mut crate::sheet::FlatWork::new())?.geometry {
             let (Piece::Panel(index) | Piece::Tab(_, index)) = piece else { continue };
             if !matches!(self.sheet.panels.get(index).map(|panel| &panel.surface), Some(Surface::Plane)) {
                 continue;
             }
-            let (Some(slot), Some(at), Some(place)) =
-                (solids.get_mut(index), dev.placements.get(index).copied().flatten(), folded.places.get(index).copied().flatten())
-            else {
+            let (Some(at), Some(place)) = (dev.placements.get(index).copied().flatten(), folded.places.get(index).copied().flatten()) else {
                 continue;
             };
             let frame = crate::sheet_surface_cuts::lift(&place, &at.inverse());
-            let plane = Plane::new(frame.shift, frame.x, frame.y).ok_or_else(|| DocError::Invalid("a corner panel has no plane".into()))?;
-            slot.push(solidcraft_kernel::extrude_planar_regions(&plane, &[region], 0.0, self.sheet.thickness)?);
+            let flat = region.outer.polyline(1e-3).bounds();
+            let local =
+                solidcraft_geom::Aabb3 { min: Vec3::new(flat.min.x, flat.min.y, 0.0), max: Vec3::new(flat.max.x, flat.max.y, self.sheet.thickness) };
+            let bounds = local.image_bounds(|p| frame.point(p)).inflated(0.01);
+            // A panel with more than one piece keeps the box that holds them all.
+            let slot = parts.get_mut(index);
+            match slot {
+                Some(Some(part)) => {
+                    part.bounds = part.bounds.union(&bounds);
+                    part.regions.push(region);
+                }
+                Some(slot) => *slot = Some(CornerPanel { frame, regions: vec![region], bounds }),
+                None => {}
+            }
         }
-        Ok(solids)
+        Ok(parts)
     }
 
     /// The free edge of the sheet nearest the point `p` (the body's coordinates), on a face of a
