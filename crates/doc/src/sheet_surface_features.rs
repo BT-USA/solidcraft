@@ -875,17 +875,17 @@ impl SurfaceSheet {
                 // to the line out there from where the outline holds the rip's edge: its end stands
                 // free, whichever way the panel across is cut back, unless that one grows past its
                 // edge too and meets it.
+                // The edge it gives is the outline's, where a flange bends from the panel (the lap
+                // beyond it is the rip's).
                 let grown = band.cut < -ON_LAP;
-                let (held, met) = if grown {
-                    (
-                        reaches(&own.region, &LapBand { cut: 0.0, ..band }),
-                        if other.cut < -ON_LAP { reaches(&there.region, &other) } else { Vec::new() },
-                    )
+                let on_outline = LapBand { cut: 0.0, ..band };
+                let (line, held, met) = if grown {
+                    (&on_outline, reaches(&own.region, &on_outline), if other.cut < -ON_LAP { reaches(&there.region, &other) } else { Vec::new() })
                 } else {
-                    (reaches(&own.region, &band), reaches(&there.region, &other))
+                    (&band, reaches(&own.region, &band), reaches(&there.region, &other))
                 };
                 for (lo, hi) in less(&held, &met) {
-                    let (a, b) = (band.inner(lo), band.inner(hi));
+                    let (a, b) = (line.inner(lo), line.inner(hi));
                     out.push(if band.way.perp().dot(band.into) > 0.0 { (a, b) } else { (b, a) });
                 }
             }

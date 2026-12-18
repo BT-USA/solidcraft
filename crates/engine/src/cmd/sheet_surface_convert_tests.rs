@@ -1286,9 +1286,15 @@ fn a_pick_on_the_end_of_the_covering_flange_finds_that_flange_s_end() {
     let sheet = &state.surface_sheets[0];
     let panel_at = |x: f64, y: f64, z: f64| sheet.free_edge_at(Vec3::new(x, y, z)).unwrap_or_else(|e| panic!("({x}, {y}): {e}")).map(|f| f.panel);
     // The left flange (panel 3) covers the front one (panel 1).
-    for (x, y, z) in [(-0.3, 0.0, 12.0), (-1.0, 0.0, 12.0), (-1.0, -0.5, 12.0), (-1.0, 0.5, 12.0), (0.0, -2.5, 12.0), (-0.2, 0.0, 6.0)] {
+    for (x, y, z) in [(-0.3, 0.0, 12.0), (-1.0, 0.0, 12.0), (-1.0, -0.5, 12.0), (-1.0, 0.5, 12.0), (-0.2, 0.0, 6.0)] {
         assert_eq!(panel_at(x, y, z), Some(3), "a pick at ({x}, {y}, {z}) is on the covering flange's end");
     }
     assert_eq!(panel_at(2.4, -0.2, 12.0), Some(1), "a pick on the covered flange's end finds that one");
     assert_eq!(panel_at(-2.5, 0.0, 12.0), None, "a pick beyond the corner finds no edge");
+    // The edge is flanged from like any other, the bend starting at it or inside it.
+    for position in ["outside", "inside"] {
+        let flange = s.execute("sheet.flange", &json!({"edges": [[-1.0, 0.0, 12.0]], "height": 10, "angle": 90, "radius": 2, "position": position}));
+        assert!(flange.is_ok(), "a flange bent {position} the end edge of the covering flange: {flange:?}");
+        run(&mut s, "edit.undo", json!({}));
+    }
 }
