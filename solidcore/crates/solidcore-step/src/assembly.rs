@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use crate::kernel::{CurveEval, SurfaceEval};
+use solidcore_ops::hull_gap::hull_gap_bound;
 use solidcore_ops::pcurve::{self, EdgeUse, TrimEdge, TrimFace, TrimUse, Trims};
 use solidcore_record::Vec3;
 use solidcore_record::brep::{
@@ -1072,7 +1073,7 @@ impl<'t> Assembly<'t> {
     /// surface is (solidcore#3388: a margin of 1.5 left the zone at 0.75 of the gap), or with
     /// [`EDGE_GAP_MARGIN`] where that margin would pass [`MAX_TOLERANCE`]. Only an edge whose gap
     /// its tolerance did not cover is named in the body's note.
-    fn raise_edges(&mut self, surface: &BSurface, edge_loops: &[Vec<(u32, bool)>], pcs: &[Vec<Curve2>]) -> R<()> {
+    fn raise_edges(&mut self, surface: &BSurface, label: &BSurface, edge_loops: &[Vec<(u32, bool)>], pcs: &[Vec<Curve2>]) -> R<()> {
         let on = SurfaceEval::new(surface).map_err(|m| m.to_string())?;
         for (l, pc) in edge_loops.iter().zip(pcs) {
             for (&(e, _), c) in l.iter().zip(pc) {
@@ -1092,15 +1093,26 @@ impl<'t> Assembly<'t> {
                 }
                 // Between those, only what lies off the surface: a pcurve that runs along its
                 // edge at another speed there is no gap, and counting it would fail the check.
+                let prepared = solidcore_ops::pcurve::FluxPcurve::new(c);
                 for t in span_samples(curve, c, [t0, t1]) {
-                    let (Some(q), Some(p)) = (solidcore_ops::pcurve::eval(c, t), eval.point(t)) else { continue };
+                    let (Some((q, _)), Some(p)) = (prepared.eval_d1(t), eval.point(t)) else { continue };
                     if let Some(s) = on.point(q)
                         && s.dist(p) > gap
                     {
                         gap = gap.max(tracked::near(&on, p, q).map_or(s.dist(p), |(_, off)| off.min(s.dist(p))));
                     }
                 }
-                let tolerance = self.edges.get(e as usize).map_or(0.0, |x| x.tolerance);
+                let tolerance = edge.tolerance;
+                // The samples can miss the gap's peak: on a plane, cylinder or cone its distance
+                // off the surface is also bounded over the whole edge, and a bound past what is
+                // already covered is the gap. Other surfaces keep the sampled gap.
+                let enough = gap.max(0.5 * tolerance);
+                if let Some(bound) = hull_gap_bound(label, curve, [t0, t1], [enough, MAX_TOLERANCE])
+                    && bound > 1.02 * enough
+                    && bound <= MAX_TOLERANCE
+                {
+                    gap = bound;
+                }
                 let margin = if gap <= 0.5 * tolerance {
                     EDGE_GAP_MARGIN
                 } else if pcurve::SURFACE_GAP_MARGIN * gap <= MAX_TOLERANCE {
@@ -2470,7 +2482,8 @@ impl<'t> Assembly<'t> {
         // On a surface that closes on itself a pcurve may run past the seam by its fit's
         // rounding while the uses beside it end on it: put on the range ([`onto_seam`]).
         onto_seam(&surface, &edge_loops, &mut pcs);
-        self.raise_edges(&surface, &edge_loops, &pcs)?;
+        // Bounded against the face's own surface, not the NURBS form standing for it.
+        self.raise_edges(&surface, &label, &edge_loops, &pcs)?;
         // Signed areas of the loops that close in (u, v).
         let periods = natural_periods(&surface);
         // Each use starts near where the one before it ends, along a bounded direction that

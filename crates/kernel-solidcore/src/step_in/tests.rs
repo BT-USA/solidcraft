@@ -12874,3 +12874,72 @@ fn a_cone_rim_that_is_a_corner_only_spline_reads_whatever_its_knot_gaps() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// A plane face whose bottom edge is a degree 12 spline lying in the plane but for one control
+/// point 1e-3 mm off it, where two short knot spans meet: no fixed number of samples of those
+/// spans reads that peak (seven a span reach 0.6 of it), and the edge's tolerance covers the
+/// whole of it all the same, from a bound on the curve's distance (#34354).
+#[test]
+fn an_edge_off_its_face_at_a_sharp_peak_is_covered_whole() {
+    let knots = [0.0, 0.96, 0.97, 0.98, 1.0];
+    let mut t = String::from(HEAD);
+    let mut poles = Vec::new();
+    for (span, pair) in knots.windows(2).enumerate() {
+        let (a, b) = (pair[0], pair[1]);
+        for i in usize::from(span > 0)..=12 {
+            let id = 100 + poles.len();
+            // x along the line at the Greville abscissae, so the curve runs evenly along it
+            let x = 10.0 * (a + (b - a) * i as f64 / 12.0);
+            let z = if poles.len() == 24 { 1e-3 } else { 0.0 };
+            t += &format!("#{id}=CARTESIAN_POINT('',({x:.12},0.,{z:.6}));\n");
+            poles.push(format!("#{id}"));
+        }
+    }
+    let poles = poles.join(",");
+    t += &format!(
+        "#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=PLANE('',#4);
+#6=CARTESIAN_POINT('',(10.,0.,0.));
+#7=CARTESIAN_POINT('',(10.,5.,0.));
+#8=CARTESIAN_POINT('',(0.,5.,0.));
+#10=VERTEX_POINT('',#1);
+#11=VERTEX_POINT('',#6);
+#12=VERTEX_POINT('',#7);
+#13=VERTEX_POINT('',#8);
+#14=B_SPLINE_CURVE_WITH_KNOTS('',12,({poles}),.UNSPECIFIED.,.F.,.F.,(13,12,12,12,13),(0.,0.96,0.97,0.98,1.),.UNSPECIFIED.);
+#15=DIRECTION('',(0.,1.,0.));
+#16=DIRECTION('',(-1.,0.,0.));
+#17=VECTOR('',#15,1.);
+#18=VECTOR('',#16,1.);
+#19=DIRECTION('',(0.,-1.,0.));
+#20=VECTOR('',#19,1.);
+#21=LINE('',#6,#17);
+#22=LINE('',#7,#18);
+#23=LINE('',#8,#20);
+#31=EDGE_CURVE('',#10,#11,#14,.T.);
+#32=EDGE_CURVE('',#11,#12,#21,.T.);
+#33=EDGE_CURVE('',#12,#13,#22,.T.);
+#34=EDGE_CURVE('',#13,#10,#23,.T.);
+#35=ORIENTED_EDGE('',*,*,#31,.T.);
+#36=ORIENTED_EDGE('',*,*,#32,.T.);
+#37=ORIENTED_EDGE('',*,*,#33,.T.);
+#38=ORIENTED_EDGE('',*,*,#34,.T.);
+#39=EDGE_LOOP('',(#35,#36,#37,#38));
+#40=FACE_OUTER_BOUND('',#39,.T.);
+#41=ADVANCED_FACE('',(#40),#5,.T.);
+#42=OPEN_SHELL('',(#41));
+#43=SHELL_BASED_SURFACE_MODEL('Peak',(#42));
+#44=SHAPE_REPRESENTATION('',(#43),$);
+{TAIL}"
+    );
+    let imp = step_import(&t).unwrap();
+    let warning = imp.warnings.iter().find(|w| w.contains("off their faces' surfaces")).unwrap_or_else(|| panic!("{:?}", imp.warnings));
+    assert!(warning.contains("1 edge"), "{warning}");
+    let most: f64 = warning.split("up to ").nth(1).and_then(|x| x.split(' ').next()).and_then(|x| x.parse().ok()).unwrap();
+    // at least the whole 1e-3 mm the edge lies off, not the 6e-4 three times a sample reads
+    assert!((1e-3..1e-2).contains(&most), "{warning}");
+    assert!(!imp.warnings.iter().any(|w| w.contains("Bad Gap")), "{:?}", imp.warnings);
+}
