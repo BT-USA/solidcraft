@@ -27,13 +27,14 @@ use super::profile::{
 };
 use super::read::{
     arc_before_line, circular_boundary, planar_curves, planar_curves_within, planar_pieces,
-    PlanarPiece, Run, NET_WORK,
+    sheet_pieces, PlanarPiece, Run, NET_WORK,
 };
 use super::sheet::{parallel_faces, region_loops, sheet_regions, weld_and_close, weld_lines};
 use crate::boolean::api_brep::{boolean_2d, Boolean2dOutcome};
 use crate::curve::curve::{Curve, CurveKind};
 use crate::eval::Frame;
 use crate::geom::extent1d::Extent1d;
+use crate::geom::vector3d::Vec3;
 use crate::kernel::Kernel;
 use crate::math::{Point2, Vec2};
 use crate::primitive::api_trim_ops::create_planar_faces;
@@ -1380,10 +1381,7 @@ fn a_circular_reading_ends_within_tolerance_of_its_vertices() {
             curve: &c,
             interval: iv,
             forward: true,
-            ends: [
-                crate::geom::vector3d::Vec3::new(first_x, 0.0, 0.0),
-                crate::geom::vector3d::Vec3::new(0.0, last_y, 0.0),
-            ],
+            ends: [Vec3::new(first_x, 0.0, 0.0), Vec3::new(0.0, last_y, 0.0)],
         };
         circular_boundary(&k, &run, &xy(), p(0.0, 0.0), 1.0, tol, &mut 2_000_000)
     };
@@ -1670,9 +1668,11 @@ fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
         b: p(10.0, 10.0),
     };
     let mut segs = [(None, line, ()), (None, up, ())];
+    let lifts = in_plane(&segs, &[None, vertex], 1e-5);
     assert!(weld_and_close(
         &mut segs,
         &[None, vertex],
+        &lifts,
         &[1e-5; 2],
         &[1.4e-5, 1e-5]
     ));
@@ -1684,8 +1684,19 @@ fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
     assert!(!weld_and_close(
         &mut segs,
         &[None, vertex],
+        &lifts,
         &[1e-5; 2],
         &[1e-7, 1e-5]
+    ));
+    // within the vertex in the plane, but not in space
+    let mut segs = [(None, line, ()), (None, up, ())];
+    let high = lifts.map(|ends| ends.map(|e| e.map(|_| 2.8e-5)));
+    assert!(!weld_and_close(
+        &mut segs,
+        &[None, vertex],
+        &high,
+        &[1e-5; 2],
+        &[1.4e-5, 1e-5]
     ));
     // an arc starting 8e-6 past the vertex, the line ending 2.5e-5 short of it
     let arc = Seg2::Arc {
@@ -1696,9 +1707,11 @@ fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
     };
     let vertex = Some((p(10.0 + 2.5e-5, 0.0), 2.8e-5));
     let mut segs = [(None, line, ()), (None, arc, ())];
+    let lifts = in_plane(&segs, &[None, vertex], 1e-5);
     assert!(!weld_and_close(
         &mut segs,
         &[None, vertex],
+        &lifts,
         &[1e-5; 2],
         &[1e-5; 2]
     ));
@@ -1714,62 +1727,110 @@ fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
     ];
     let vertex = Some((p(0.0, 0.0), 2.8e-5));
     let corners = [None, vertex, None, vertex];
-    assert!(!weld_and_close(&mut segs, &corners, &[1e-5; 4], &[1e-5; 4]));
-    // line-to-arc lobes through one vertex: the weld alone would move each line onto its arc
-    // and bring it within the read tolerance, and the split would pair other ends
+    let lifts = in_plane(&segs, &corners, 1e-5);
+    assert!(!weld_and_close(
+        &mut segs, &corners, &lifts, &[1e-5; 4], &[1e-5; 4]
+    ));
+    // line-to-arc lobes through a vertex 5e-6 off the plane: each line end is 9e-6 from it in
+    // the plane and 1.03e-5 in space, so the read admits it by the vertex. The weld alone would
+    // move each line onto its arc, and the split would pair other ends
+    let k = Kernel::default();
     let arc_from = |x: f64, sign: f64| Seg2::Arc {
         center: p(x, sign * 5.0),
         radius: 5.0,
         start: -sign * FRAC_PI_2,
         sweep: FRAC_PI_2,
     };
+    let at = Vec3::new(0.0, 0.0, 5e-6);
     let lobe = |sign: f64| {
-        let (end, start) = (p(-sign * 1.3e-5, 0.0), p(sign * 8e-6, 0.0));
         let arc = arc_from(sign * 8e-6, sign);
-        assert!(arc.start().distance(start) < 1e-12);
+        let top = p(-sign * 5.0, sign * 10.0);
+        let (last, lift) = read_line(
+            &k,
+            top,
+            p(-sign * 9e-6, 0.0),
+            [Vec3::new(top.x, top.y, 0.0), at],
+            1e-5,
+            [1e-5, 2.8e-5],
+        );
+        assert_eq!(lift, [None, Some(5e-6)]);
         [
-            (None, arc, ()),
+            ((None, arc, ()), [None; 2]),
             (
-                None,
-                Seg2::Line {
-                    a: arc.end(),
-                    b: p(-sign * 5.0, sign * 10.0),
-                },
-                (),
+                (
+                    None,
+                    Seg2::Line {
+                        a: arc.end(),
+                        b: top,
+                    },
+                    (),
+                ),
+                [None; 2],
             ),
-            (
-                None,
-                Seg2::Line {
-                    a: p(-sign * 5.0, sign * 10.0),
-                    b: end,
-                },
-                (),
-            ),
+            ((None, last, ()), lift),
         ]
     };
-    let mut segs = [lobe(1.0), lobe(-1.0)].concat();
+    let (mut segs, lifts): (Vec<_>, Vec<_>) = [lobe(1.0), lobe(-1.0)].concat().into_iter().unzip();
+    let vertex = Some((p(0.0, 0.0), 2.8e-5));
     let corners = [vertex, None, None, vertex, None, None];
-    // each arc is met by the other lobe's line: 1.3e-5 before 8e-6, and turned half round
-    assert!(!weld_and_close(&mut segs, &corners, &[1e-5; 6], &[1e-5; 6]));
-    // a caller's read tolerance past the edge's: the weld moves the line 1.5e-5 to the arc
-    let mut segs = [
-        (
-            None,
-            Seg2::Line {
-                a: p(0.0, 5.0),
-                b: p(0.0, 0.0),
-            },
-            (),
-        ),
-        (None, arc_from(1.5e-5, 1.0), ()),
-    ];
-    let far = Some((p(2.5e-5, 0.0), 5.2e-5));
+    assert!(!weld_and_close(
+        &mut segs, &corners, &lifts, &[1e-5; 6], &[1e-5; 6]
+    ));
+    // a caller's read tolerance past the edge's: the end is 1.9e-5 from its vertex in the plane
+    // and 2.06e-5 in space, and the weld moves the line 1.5e-5 to the arc
+    let at = Vec3::new(1.9e-5, 0.0, 8e-6);
+    let (line, lift) = read_line(
+        &k,
+        p(0.0, 5.0),
+        p(0.0, 0.0),
+        [Vec3::new(0.0, 5.0, 0.0), at],
+        2e-5,
+        [2e-5, 5.2e-5],
+    );
+    assert_eq!(lift, [None, Some(8e-6)]);
+    let mut segs = [(None, line, ()), (None, arc_from(1.5e-5, 1.0), ())];
     assert!(!weld_and_close(
         &mut segs,
-        &[None, far],
+        &[None, Some((p(at.x, at.y), 5.2e-5))],
+        &[lift, [None; 2]],
         &[2e-5; 2],
         &[1e-5; 2]
     ));
+}
+
+/// The ends of `segs`, lines of the plane `z = 0`, that are farther than `tol` from their
+/// vertices: what the read would have admitted by the vertex.
+fn in_plane<const N: usize>(
+    segs: &[(Option<crate::topology::VertexId>, Seg2, ()); N],
+    corners: &[Option<(Point2, f64)>; N],
+    tol: f64,
+) -> [[Option<f64>; 2]; N] {
+    std::array::from_fn(|i| {
+        let s = segs[i].1;
+        let line = matches!(s, Seg2::Line { .. });
+        [(s.start(), i), (s.end(), (i + 1) % N)].map(|(end, j)| {
+            corners[j]
+                .filter(|(v, _)| line && end.distance(*v) > tol)
+                .map(|_| 0.0)
+        })
+    })
+}
+
+/// The line from `a` to `b` in the plane `z = 0` as a sheet's edge is read against its vertices
+/// `ends`, with `tol` and the vertices' tolerances.
+fn read_line(
+    k: &Kernel,
+    a: Point2,
+    b: Point2,
+    ends: [Vec3; 2],
+    tol: f64,
+    vertices: [f64; 2],
+) -> (Seg2, [Option<f64>; 2]) {
+    let curve = curve_on_frame(k, &xy(), 0.0, &Seg2::Line { a, b }).unwrap();
+    let mut run = run(k, &curve, curve.natural_interval(), true);
+    run.ends = ends;
+    let (pieces, lifts) = sheet_pieces(k, &run, &xy(), tol, vertices, &mut 1_000).unwrap();
+    (pieces[0], lifts)
 }
 
 /// A join left open because the weld would move a line further than its tolerance does not

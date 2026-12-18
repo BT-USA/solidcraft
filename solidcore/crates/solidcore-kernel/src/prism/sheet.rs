@@ -429,15 +429,17 @@ pub fn weld_lines<T>(
 }
 
 /// [`weld_lines`] at the tolerance `read` of each piece, then the corners whose line was read
-/// with an end farther from the vertex than that, admitted by the vertex's own (SolidCraft
-/// #24025). `corners` holds each vertex with that tolerance, `edges` each piece's edge
-/// tolerance. Such a corner must end up closed, within the vertex's tolerance, with no line
-/// moved further than its own edge's: two lines the weld leaves apart meet between their ends.
-/// `false` where it cannot, or is at a vertex the loop passes twice (splitting the loop there
-/// pairs other ends): the loop is not read.
+/// with an end farther from the vertex than that in space, admitted by the vertex's own
+/// (SolidCraft #24025). `lifts` says which ends those are, as the read decided it: for each
+/// piece's start and end, the vertex's height above the line. `corners` holds each vertex with
+/// its tolerance, `edges` each piece's edge tolerance. Such a corner must end up closed, within
+/// the vertex's tolerance in space, with no line moved further than its own edge's: two lines
+/// the weld leaves apart meet between their ends. `false` where it cannot, or is at a vertex the
+/// loop passes twice (splitting the loop there pairs other ends): the loop is not read.
 pub fn weld_and_close<T>(
     segs: &mut [(Option<VertexId>, Seg2, T)],
     corners: &[Option<(Point2, f64)>],
+    lifts: &[[Option<f64>; 2]],
     read: &[f64],
     edges: &[f64],
 ) -> bool {
@@ -453,8 +455,8 @@ pub fn weld_and_close<T>(
             Some((_, next, _)),
             Some(raw_prev),
             Some(raw_next),
-            Some(&read_i),
-            Some(&read_j),
+            Some(&[_, lift_i]),
+            Some(&[lift_j, _]),
             Some(&tol_i),
             Some(&tol_j),
         ) = (
@@ -463,22 +465,23 @@ pub fn weld_and_close<T>(
             segs.get(j),
             raw.get(i),
             raw.get(j),
-            read.get(i),
-            read.get(j),
+            lifts.get(i),
+            lifts.get(j),
             edges.get(i),
             edges.get(j),
         )
         else {
             continue;
         };
-        // judged as read: the weld may bring such an end back within `read`
-        let beyond = |s: &Seg2, end: Point2, tol: f64| {
-            matches!(s, Seg2::Line { .. }) && end.distance(vertex) > tol
-        };
-        if !(beyond(raw_prev, raw_prev.end(), read_i) || beyond(raw_next, raw_next.start(), read_j))
-        {
+        // judged as read: the weld may bring such an end back within the read tolerance
+        let Some(lift) = [lift_i, lift_j]
+            .into_iter()
+            .flatten()
+            .map(f64::abs)
+            .reduce(f64::max)
+        else {
             continue;
-        }
+        };
         // the split at a repeated vertex joins these ends to others, never checked here
         if corners
             .iter()
@@ -506,7 +509,8 @@ pub fn weld_and_close<T>(
             !matches!(s, Seg2::Line { .. }) || from.distance(at) <= tol
         };
         let kept = |s: &Seg2, other: Point2| !matches!(s, Seg2::Line { .. }) || other != at;
-        if !(at.distance(vertex) <= ball
+        let off = at.distance(vertex);
+        if !((off * off + lift * lift).sqrt() <= ball
             && held(raw_prev, raw_prev.end(), tol_i)
             && held(raw_next, raw_next.start(), tol_j)
             && kept(&prev, prev.start())
@@ -627,6 +631,7 @@ fn planar_face_regions_with_data<T: Clone>(
         for &count in &loops.edge_counts {
             let mut segs: Vec<(Option<VertexId>, Seg2, T)> = Vec::new();
             let mut tols: Vec<f64> = Vec::new();
+            let mut lifts: Vec<[Option<f64>; 2]> = Vec::new();
             let mut edges: Vec<f64> = Vec::new();
             for (&e, o) in uses.by_ref().take(count) {
                 let forward = matches!(o, OrientType::Same);
@@ -651,14 +656,16 @@ fn planar_face_regions_with_data<T: Clone>(
                 let reach = [b.vertex(v0)?.tolerance, b.vertex(v1)?.tolerance];
                 let reach = if forward { reach } else { [reach[1], reach[0]] };
                 let read = sheet_pieces(k, &run, frame, tol, reach, &mut work)
-                    .or_else(|| short_line(k, &run, frame, tol).map(|s| vec![s]))
+                    .or_else(|| short_line(k, &run, frame, tol).map(|s| (vec![s], [None; 2])))
                     .ok_or_else(|| refused("an edge not read exactly in the plane"))?;
+                let (read, beyond) = read;
                 // The callback's flag distinguishes one whole-edge segment from
                 // emitted subpieces; merged source sets cannot name each subpiece.
                 let whole = read.len() == 1;
                 // the first piece of the edge starts on the use's first vertex
                 let start = if forward { v0 } else { v1 };
                 tols.extend(std::iter::repeat_n(tol, read.len()));
+                lifts.extend(std::iter::repeat_n(beyond, read.len()));
                 edges.extend(std::iter::repeat_n(edge::tolerance(b, e)?, read.len()));
                 segs.extend(
                     read.into_iter()
@@ -679,7 +686,7 @@ fn planar_face_regions_with_data<T: Clone>(
                     None => Ok(None),
                 })
                 .collect::<Result<Vec<_>>>()?;
-            if !weld_and_close(&mut segs, &corners, &tols, &edges) {
+            if !weld_and_close(&mut segs, &corners, &lifts, &tols, &edges) {
                 return Err(refused("an edge not read exactly in the plane"));
             }
             for (piece, data) in simple_loops_with_data(segs, |a, b| a.is_some() && a == b) {

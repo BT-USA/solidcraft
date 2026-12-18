@@ -440,19 +440,35 @@ pub fn planar_pieces(
 /// as that vertex's own tolerance (`vertices`, in the order of the run's ends) where that is the
 /// wider. A boolean that merges two corners can leave the vertex farther from a line than the
 /// line's tolerance (SolidCraft #24025). Curves are read as by [`planar_pieces`].
-pub(super) fn sheet_pieces(
+///
+/// With the pieces, for each end admitted only that way (farther than `tol` from its vertex in
+/// space), the vertex's height above the line.
+pub fn sheet_pieces(
     k: &Kernel,
     run: &Run,
     frame: &Frame,
     tol: f64,
     vertices: [f64; 2],
     work: &mut usize,
-) -> Option<Vec<Seg2>> {
-    let ends = match run.curve.kind() {
-        CurveKind::Line(_) => vertices.map(|v| v.max(tol)),
-        _ => [tol; 2],
+) -> Option<(Vec<Seg2>, [Option<f64>; 2])> {
+    let line = matches!(run.curve.kind(), CurveKind::Line(_));
+    let ends = if line {
+        vertices.map(|v| v.max(tol))
+    } else {
+        [tol; 2]
     };
-    read_pieces(k, run, frame, tol, ends, work, true, false)
+    let pieces = read_pieces(k, run, frame, tol, ends, work, true, false)?;
+    let mut beyond = [None; 2];
+    if line {
+        let (ts, te) = run.ends_along();
+        for ((out, t), vertex) in beyond.iter_mut().zip([ts, te]).zip(run.ends) {
+            let end = run.curve.evaluate_point(k, t).ok()?;
+            if end.distance(vertex) > tol {
+                *out = Some(height(frame, vertex) - height(frame, end));
+            }
+        }
+    }
+    Some((pieces, beyond))
 }
 
 /// A line kind no longer than `tol`, which [`planar_pieces`] refuses, read as the line between
