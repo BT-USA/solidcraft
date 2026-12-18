@@ -110,17 +110,22 @@ fn corner_tail_message(reason: solidcraft_feature_sheet_metal::CornerTailRefusal
 
 /// The box round a loop that no overlap can lie outside. A line and an arc are boxed exactly (a
 /// polyline of an arc is cut at a tolerance that grows with its radius, and any polyline stops
-/// at 4,096 chords); any other curve by the hull of its controls, which holds the whole curve.
-/// A curve with no hull makes the box the whole of space, so the panel is always measured.
+/// at 4,096 chords); a Bezier by its active controls, any other curve by the hull of its controls,
+/// which holds the whole curve. `None` is no known box (a curve with no hull, or no segment): the
+/// panel is then always measured.
 fn outline_box(outline: &Loop2) -> Option<solidcraft_geom::Aabb2> {
     let mut all: Option<solidcraft_geom::Aabb2> = None;
     for seg in &outline.segs {
-        let one = match seg {
+        let one: solidcraft_geom::Aabb2 = match seg {
             Seg2::Line { .. } | Seg2::Arc { .. } => <Seg2 as solidcraft_geom::Seg2Geom>::bounds(seg),
-            other => match cad_geom::sketch::seg_hull(other) {
-                Some((low, high)) => [low, high].into_iter().collect(),
-                None => [Vec2::new(-1e9, -1e9), Vec2::new(1e9, 1e9)].into_iter().collect(),
-            },
+            Seg2::Bezier { n, p } if p.iter().all(|c| c.x.is_finite() && c.y.is_finite()) => {
+                cad_geom::sketch::bezier_controls(*n, p).iter().copied().collect()
+            }
+            Seg2::Bezier { .. } => return None,
+            other => {
+                let (low, high) = cad_geom::sketch::seg_hull(other)?;
+                [low, high].into_iter().collect()
+            }
         };
         all = Some(all.map_or(one, |all| all.union(&one)));
     }
@@ -146,6 +151,22 @@ mod outline_box_tests {
     }
 
     #[test]
+    fn a_bezier_is_boxed_by_its_active_controls_only() {
+        let mut p = [Vec2::new(0.0, 0.0); cad_values::MAX_BEZIER_CTRL];
+        for (i, c) in p.iter_mut().take(5).enumerate() {
+            *c = Vec2::new(20.0 + 5.0 * i as f64, 20.0 + (i % 2) as f64);
+        }
+        let outline = Loop2 { segs: vec![Seg2::Bezier { n: 4, p }] };
+        let Some(boxed) = outline_box(&outline) else { panic!("a quartic has a box") };
+        assert!(boxed.min.x >= 20.0 && boxed.min.y >= 20.0, "the unused zero slots must not reach the origin: {:?}", boxed.min);
+    }
+
+    #[test]
+    fn an_outline_with_no_segments_has_no_known_box() {
+        assert!(outline_box(&Loop2 { segs: Vec::new() }).is_none());
+    }
+
+    #[test]
     fn a_curve_whose_polyline_misses_its_peak_is_boxed_by_its_controls() {
         // Equally spaced x controls and a peak halfway between two of the 4,097 samples a polyline
         // of a cubic takes: the polyline stops 0.036 mm short of the curve.
@@ -165,7 +186,8 @@ mod outline_box_tests {
 struct CornerPanel {
     frame: Rigid3,
     regions: Vec<Region2>,
-    bounds: solidcraft_geom::Aabb3,
+    /// `None` when no box is known: the panel is always measured.
+    bounds: Option<solidcraft_geom::Aabb3>,
 }
 
 impl CornerPanel {
@@ -857,7 +879,9 @@ impl SurfaceSheet {
             let Some(Some(mine)) = parts.get(panel) else { continue };
             for other in candidates {
                 let Some(Some(theirs)) = parts.get(other) else { continue };
-                if !mine.bounds.meets(&theirs.bounds) {
+                if let (Some(a), Some(b)) = (&mine.bounds, &theirs.bounds)
+                    && !a.meets(b)
+                {
                     continue;
                 }
                 for index in [panel, other] {
@@ -886,7 +910,7 @@ impl SurfaceSheet {
 
     /// Each flat panel's region and its place in the folded sheet, with the box around the solid
     /// it makes, a little grown: a panel's solid is extruded from its region, so the box needs no
-    /// solid. Lines and arcs are boxed exactly, other curves to 1e-3, far inside the growth.
+    /// solid. Lines, arcs and the controls of other curves give the box; without one the panel is always measured.
     fn corner_panel_parts(&self, dev: &Development) -> Result<Vec<Option<CornerPanel>>> {
         use crate::sheet_surface::Piece;
 
@@ -901,16 +925,16 @@ impl SurfaceSheet {
                 continue;
             };
             let frame = crate::sheet_surface_cuts::lift(&place, &at.inverse());
-            let flat = outline_box(&region.outer);
-            let Some(flat) = flat else { continue };
-            let local =
-                solidcraft_geom::Aabb3 { min: Vec3::new(flat.min.x, flat.min.y, 0.0), max: Vec3::new(flat.max.x, flat.max.y, self.sheet.thickness) };
-            let bounds = local.image_bounds(|p| frame.point(p)).inflated(0.01);
+            let thickness = self.sheet.thickness;
+            let bounds = outline_box(&region.outer).map(|flat| {
+                let local = solidcraft_geom::Aabb3 { min: Vec3::new(flat.min.x, flat.min.y, 0.0), max: Vec3::new(flat.max.x, flat.max.y, thickness) };
+                local.image_bounds(|p| frame.point(p)).inflated(0.01)
+            });
             // A panel with more than one piece keeps the box that holds them all.
             let slot = parts.get_mut(index);
             match slot {
                 Some(Some(part)) => {
-                    part.bounds = part.bounds.union(&bounds);
+                    part.bounds = part.bounds.zip(bounds).map(|(a, b)| a.union(&b));
                     part.regions.push(region);
                 }
                 Some(slot) => *slot = Some(CornerPanel { frame, regions: vec![region], bounds }),
