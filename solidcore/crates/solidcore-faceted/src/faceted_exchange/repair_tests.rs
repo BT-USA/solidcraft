@@ -5461,3 +5461,20 @@ fn a_small_cavity_in_a_mesh_that_touches_itself_stays_a_cavity() {
         r.report
     );
 }
+
+#[test]
+fn closed_shells_a_hair_apart_along_a_line_are_not_welded_into_one() {
+    for gap in [1e-6, 1e-5, 1e-4] {
+        let (mut points, mut triangles) = cubes(&[[0, 0, 0]], false);
+        let (more, other) = cubes(&[[1, 1, 0]], false);
+        let n = points.len() as u32;
+        points.extend(more.iter().map(|p| [p[0] + gap, p[1] + gap, p[2]]));
+        triangles.extend(other.iter().map(|t| t.map(|i| i + n)));
+        let r = repair(&points, &triangles, NEVER).unwrap();
+        assert!(r.report.closed(), "{gap}: {:?}", r.report);
+        assert!(!r.report.shells_sharing_edges, "{gap}: {:?}", r.report);
+        assert_eq!(r.mesh.triangles.len(), 24, "{gap}: {:?}", r.report);
+        let got = volume(&r.mesh.positions, &r.mesh.triangles);
+        assert!((got - 2000.0).abs() < 1e-2, "{gap}: volume {got}");
+    }
+}

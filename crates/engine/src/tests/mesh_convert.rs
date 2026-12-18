@@ -1902,6 +1902,11 @@ fn repair_mesh_first_then_reconstruct_builds_a_mesh_that_touches_itself_along_an
 /// The outside of the 10 mm cubes at `cells` as one imported mesh, each square cut on its first
 /// diagonal or, with `flip`, on its other one.
 fn cubes_mesh(cells: &[[i32; 3]], flip: bool) -> Session {
+    cubes_mesh_apart(cells, flip, 0.0)
+}
+
+/// [`cubes_mesh`] with every cube but the first moved `gap` mm along x and y.
+fn cubes_mesh_apart(cells: &[[i32; 3]], flip: bool, gap: f64) -> Session {
     let (mut positions, mut triangles) = (Vec::new(), Vec::new());
     for cell in cells {
         for (axis, side) in [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)] {
@@ -1921,6 +1926,12 @@ fn cubes_mesh(cells: &[[i32; 3]], flip: bool) -> Session {
                 square.reverse();
             }
             let n = positions.len() as u32 / 3;
+            if cells.first() != Some(cell) {
+                for p in &mut square {
+                    p[0] += gap;
+                    p[1] += gap;
+                }
+            }
             positions.extend(square.into_iter().flatten());
             let halves = if flip { [[0, 1, 3], [1, 2, 3]] } else { [[0, 1, 2], [0, 2, 3]] };
             triangles.extend(halves.into_iter().flatten().map(|i: u32| n + i));
@@ -1943,4 +1954,24 @@ fn cubes_mesh(cells: &[[i32; 3]], flip: bool) -> Session {
     )
     .unwrap();
     Session::new(doc)
+}
+
+/// Two closed cubes a hair apart along an edge (#33929): inside the weld's tolerance, but two
+/// bodies as given. Repair mesh first leaves them so, and each method answers as it does without.
+#[test]
+fn repair_mesh_first_leaves_cubes_a_hair_apart_along_an_edge_apart() {
+    let outcome = |gap: f64, method: &str, repair: bool| {
+        let mut s = cubes_mesh_apart(&[[0, 0, 0], [1, 1, 0]], false, gap);
+        let refused = s.execute("mesh.convert", &json!({"body": "Mesh", "tolerance": "0.01 mm", "repair": repair, "method": method}));
+        let state = s.model.state();
+        let volume: f64 = state.bodies.iter().map(|b| solidcraft_kernel::measure(&b.body).unwrap().volume).sum();
+        assert!((volume - 2000.0).abs() < 1e-2, "gap {gap}, {method}, repair {repair}: {volume}");
+        refused.err().map(|e| e.to_string())
+    };
+    for gap in [1e-6, 1e-4] {
+        for method in ["standard", "reconstruct"] {
+            assert_eq!(outcome(gap, method, true), outcome(gap, method, false), "gap {gap}, {method}");
+        }
+    }
+    assert_eq!(outcome(1e-4, "standard", true), None);
 }

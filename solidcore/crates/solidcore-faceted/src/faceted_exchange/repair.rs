@@ -358,7 +358,13 @@ fn keep_whole(
     let crowded = uses.values().filter(|n| **n > 2).count();
     // Edges where the surface only touches itself leave the mesh a boundary all the same: a
     // shell held out is weighed with what is round it.
-    if open == 0 && crowded == pinched_edges(&mesh.positions, &mesh.triangles) {
+    // Only a crowded edge can be a pinched one: most meshes have none to look for.
+    let pinched = if crowded == 0 {
+        0
+    } else {
+        pinched_edges(&mesh.positions, &mesh.triangles)
+    };
+    if open == 0 && crowded == pinched {
         by_nesting(
             &mesh.positions,
             &mut mesh.triangles,
@@ -372,7 +378,7 @@ fn keep_whole(
     // The report of the mesh as it comes back.
     report.open_edges = open;
     report.crowded_edges = crowded;
-    report.pinched_edges = pinched_edges(&mesh.positions, &mesh.triangles);
+    report.pinched_edges = pinched;
     report.triangles_after = mesh.triangles.len();
     Ok(Repaired { mesh, report })
 }
@@ -475,14 +481,20 @@ fn attempt(
     // A piece closed as given that the weld takes out whole (a needle shorter than
     // [`SAME_CORNER`]: the weld drops two of its facets and the other two are then the same
     // facet each way, both dropped) is held out and the rest repaired again.
-    let lost = lost_to_map(
+    let welded = |c: u32| became.get(c as usize).copied().unwrap_or(c);
+    let mut lost = lost_to_map(
         positions,
         &points,
         &exact,
         &oriented,
         &given.members,
-        &|c| became.get(c as usize).copied().unwrap_or(c),
+        &welded,
     );
+    // So is a closed piece the weld would join to another along a line only, the two then
+    // touching where as given they were apart.
+    if lost.is_empty() {
+        lost = joined_along_a_line(&points, &exact, &given.members, &welded);
+    }
     if !lost.is_empty() {
         let mut out: Vec<usize> = lost
             .iter()
@@ -598,7 +610,9 @@ fn attempt(
     let uses = edge_uses(&tris);
     report.open_edges = uses.values().filter(|n| **n == 1).count();
     report.crowded_edges = uses.values().filter(|n| **n > 2).count();
-    report.pinched_edges = pinched_edges(&points, &tris);
+    if report.crowded_edges > 0 {
+        report.pinched_edges = pinched_edges(&points, &tris);
+    }
     // The facets as given are followed through the splits and moves as they were made (a facet
     // the passes folded away may have a piece left).
     let given = Given {
@@ -1096,6 +1110,9 @@ fn pinches(
         .filter(|(_, facets)| facets.len() > 2)
         .map(|(edge, facets)| (*edge, facets.as_slice()))
         .collect();
+    if crowded.is_empty() {
+        return BTreeSet::new();
+    }
     let mut run: Vec<usize> = (0..crowded.len()).collect();
     let mut at: HashMap<u32, usize> = HashMap::new();
     for (i, ((a, b), _)) in crowded.iter().enumerate() {
@@ -2135,6 +2152,74 @@ fn closed_pieces(points: &[V3], tris: &[Tri]) -> Closed {
     Closed {
         members: found.into_values().collect(),
     }
+}
+
+/// The pieces (indices into `members`) that the weld, making each corner `c` of `tris` into
+/// `to(c)`, would newly join to an earlier one along a line: the two come to share an edge, and
+/// every corner they then share lies within [`SAME_CORNER`] of one line. Pieces that share a
+/// face, or two edges apart, are not listed: the weld joins those as before. `points` are the
+/// welded corners.
+fn joined_along_a_line(
+    points: &[V3],
+    tris: &[Tri],
+    members: &[Vec<usize>],
+    to: &dyn Fn(u32) -> u32,
+) -> Vec<usize> {
+    if members.len() < 2 {
+        return Vec::new();
+    }
+    let mut corners: Vec<BTreeSet<u32>> = Vec::with_capacity(members.len());
+    // The first piece with each welded edge, and the pairs that share one.
+    let mut first: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for (piece, facets) in members.iter().enumerate() {
+        let mut mine = BTreeSet::new();
+        for t in facets.iter().filter_map(|f| tris.get(*f)) {
+            let m = t.map(to);
+            mine.extend(m);
+            for (a, b) in sides(m).into_iter().filter(|(a, b)| a != b) {
+                let other = *first.entry(key(a, b)).or_insert(piece);
+                if other != piece {
+                    pairs.insert((other, piece));
+                }
+            }
+        }
+        corners.push(mine);
+    }
+    let mut held: BTreeSet<usize> = BTreeSet::new();
+    for (a, b) in pairs {
+        // One of the two held out already leaves the other on its own.
+        if held.contains(&a) || held.contains(&b) {
+            continue;
+        }
+        let (Some(x), Some(y)) = (corners.get(a), corners.get(b)) else {
+            continue;
+        };
+        let (small, large) = if x.len() <= y.len() { (x, y) } else { (y, x) };
+        let shared: Vec<V3> = small
+            .iter()
+            .filter(|c| large.contains(c))
+            .filter_map(|c| points.get(*c as usize).copied())
+            .collect();
+        let Some(&from) = shared.first() else {
+            continue;
+        };
+        let far = shared
+            .iter()
+            .map(|p| sub(*p, from))
+            .max_by(|p, q| dot(*p, *p).total_cmp(&dot(*q, *q)));
+        let Some(axis) = far.and_then(unit) else {
+            continue;
+        };
+        let on_line = |p: &V3| {
+            let off = cross(sub(*p, from), axis);
+            dot(off, off) <= SAME_CORNER * SAME_CORNER
+        };
+        if shared.iter().all(on_line) {
+            held.insert(b);
+        }
+    }
+    held.into_iter().collect()
 }
 
 /// The pieces (each by its facets, as indices into `tris`) that would have fewer than four
