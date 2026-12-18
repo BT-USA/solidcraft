@@ -1267,3 +1267,28 @@ fn a_flanged_turned_plate_saved_by_0_62_0_says_it_came_out_differently() {
     run(&mut s, "edit.undo", json!({}));
     assert_eq!((at(&mut s, 2.25), at(&mut s, -0.25)), ("outside".into(), "inside".into()), "rebuilt");
 }
+
+/// A pick on the end of the flange that covers a full-overlap corner finds that flange's end edge
+/// (#34762): its lap grows it a thickness past its outline, so its end stands out there, free,
+/// and is the edge nearest the pick. It was found as the end of the flange it covers, the only one
+/// left within reach. A pick on the covered flange's end still finds that one, and a pick beyond
+/// the corner finds none.
+#[test]
+fn a_pick_on_the_end_of_the_covering_flange_finds_that_flange_s_end() {
+    let t = TEST.thickness;
+    let mut s = thickened_plate(t);
+    run(&mut s, "sheet.flange", json!({"edges": [[50, 0, t], [50, 60, t]], "height": 20}));
+    run(&mut s, "sheet.flange", json!({"edges": [[0, 30, t], [100, 30, t]], "height": 20}));
+    let (front, left) = (Vec3::new(50.0, 0.0, 12.0), Vec3::new(0.0, 30.0, 12.0));
+    let [covering, covered] = picked_corner(&s, [left, front]).unwrap_or_else(|e| panic!("{e}"));
+    run(&mut s, "sheet.corner_join", json!({"covering": covering.to_string(), "covered": covered.to_string(), "kind": "full_overlap"}));
+    let state = s.model.state();
+    let sheet = &state.surface_sheets[0];
+    let panel_at = |x: f64, y: f64, z: f64| sheet.free_edge_at(Vec3::new(x, y, z)).unwrap_or_else(|e| panic!("({x}, {y}): {e}")).map(|f| f.panel);
+    // The left flange (panel 3) covers the front one (panel 1).
+    for (x, y, z) in [(-0.3, 0.0, 12.0), (-1.0, 0.0, 12.0), (-1.0, -0.5, 12.0), (-1.0, 0.5, 12.0), (0.0, -2.5, 12.0), (-0.2, 0.0, 6.0)] {
+        assert_eq!(panel_at(x, y, z), Some(3), "a pick at ({x}, {y}, {z}) is on the covering flange's end");
+    }
+    assert_eq!(panel_at(2.4, -0.2, 12.0), Some(1), "a pick on the covered flange's end finds that one");
+    assert_eq!(panel_at(-2.5, 0.0, 12.0), None, "a pick beyond the corner finds no edge");
+}

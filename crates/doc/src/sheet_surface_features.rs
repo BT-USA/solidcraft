@@ -871,7 +871,20 @@ impl SurfaceSheet {
                 if dist_to_segment(at, band.inner(0.0), band.inner(band.length)) > reach {
                     continue;
                 }
-                for (lo, hi) in less(&reaches(&own.region, &band), &reaches(&there.region, &other)) {
+                // A lap that grows the panel past its outline (a cut under nothing) leaves its material
+                // to the line out there from where the outline holds the rip's edge: its end stands
+                // free, whichever way the panel across is cut back, unless that one grows past its
+                // edge too and meets it.
+                let grown = band.cut < -ON_LAP;
+                let (held, met) = if grown {
+                    (
+                        reaches(&own.region, &LapBand { cut: 0.0, ..band }),
+                        if other.cut < -ON_LAP { reaches(&there.region, &other) } else { Vec::new() },
+                    )
+                } else {
+                    (reaches(&own.region, &band), reaches(&there.region, &other))
+                };
+                for (lo, hi) in less(&held, &met) {
                     let (a, b) = (band.inner(lo), band.inner(hi));
                     out.push(if band.way.perp().dot(band.into) > 0.0 { (a, b) } else { (b, a) });
                 }
