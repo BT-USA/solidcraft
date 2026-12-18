@@ -177,9 +177,13 @@ pub(super) fn carry(
         }
     }
     for &d in round {
+        // The whole way: the spans and the steps between them (at a pole, more than either).
+        let mut last = None;
         let turned = spans.iter().try_fold(0.0, |sum, (ctrl, err)| {
-            let r = range(form, d, &piece(ctrl, *err, 0.0, 0))?;
-            Some(sum + (r.hi - r.lo))
+            let r = range(form, d, &piece(ctrl, *err, last.unwrap_or(0.0), 0))?;
+            let step = last.map_or(0.0, |l: f64| (r.first - l).abs());
+            last = Some(r.last);
+            Some(sum + step + (r.hi - r.lo))
         });
         if turned.is_some_and(|t| t < PI) {
             continue;

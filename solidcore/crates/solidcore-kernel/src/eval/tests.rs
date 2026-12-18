@@ -2137,6 +2137,74 @@ fn a_face_box_holds_a_spline_that_goes_round_beside_a_pole() {
     }
 }
 
+/// The longitude changes by 150° in the step over the pole and only 90° along the spans beside
+/// it: together more than half a turn, so the curve is followed, not taken the nearest way.
+#[test]
+fn a_face_box_follows_a_spline_that_turns_far_at_a_pole() {
+    let sphere = Surface::Sphere {
+        frame: Frame {
+            origin: [0.; 3],
+            x_axis: [1., 0., 0.],
+            y_axis: [0., 1., 0.],
+        },
+        radius: 1.0,
+    };
+    let at = |longitude: f64, latitude: f64| {
+        let (s, c) = det::sin_cos(longitude.to_radians());
+        let (up, out) = det::sin_cos(latitude.to_radians());
+        [out * c, out * s, up]
+    };
+    let pole = [0.0, 0.0, 1.0];
+    let rise = det::sin_cos(TAU / 8.0).0;
+    // Each arc's ends, its circle's centre and its angle in degrees.
+    let arcs = [
+        (at(0., 0.), pole, [0.; 3], 90.0_f64),
+        (pole, at(150., 45.), [0.; 3], 45.0),
+        (at(150., 45.), at(240., 45.), [0.0, 0.0, rise], 90.0),
+        (at(240., 45.), at(240., 0.), [0.; 3], 45.0),
+        (at(240., 0.), at(120., 0.), [0.; 3], 120.0),
+        (at(120., 0.), at(0., 0.), [0.; 3], 120.0),
+    ];
+    let start = at(0., 0.);
+    let mut homogeneous = vec![[start[0], start[1], start[2], 1.0]];
+    for (a, b, o, angle) in arcs {
+        let (cos, w) = (
+            det::cos(angle.to_radians()),
+            det::cos(angle.to_radians() / 2.0),
+        );
+        let m: [f64; 3] =
+            std::array::from_fn(|i| (o[i] + (a[i] + b[i] - 2.0 * o[i]) / (1.0 + cos)) * w);
+        homogeneous.extend([[m[0], m[1], m[2], w], [b[0], b[1], b[2], 1.0]]);
+    }
+    for inner in [
+        [1.0 / 256.0, 2.0 / 256.0, 1.0 / 32.0, 0.25, 0.625],
+        [1.0 / 256.0, 1.0 / 32.0, 1.0 / 16.0, 0.25, 0.625],
+    ] {
+        let mut knots = vec![0.0; 3];
+        knots.extend(inner.iter().flat_map(|k| [*k, *k]));
+        knots.extend([1.0; 3]);
+        let edge = Curve::RationalSpline {
+            knots,
+            homogeneous: homogeneous.clone(),
+        };
+        for forward in [true, false] {
+            let used = [(&edge, [0.0, 1.0], forward)];
+            let [u, v] = form::extent(&sphere, &[used.to_vec()], 1e-9)
+                .unwrap()
+                .expect("an extent");
+            let off = u[0].rem_euclid(TAU);
+            assert!(
+                (u[1] - u[0] - 240.0_f64.to_radians()).abs() < 1e-8 && off.min(TAU - off) < 1e-8,
+                "{inner:?}, {forward}: {u:?}"
+            );
+            assert!(
+                v[0].abs() < 1e-8 && (v[1] - TAU / 4.0).abs() < 1e-7,
+                "{inner:?}, {forward}: {v:?}"
+            );
+        }
+    }
+}
+
 /// A loop that goes round a cylinder once and backs up a little (along a notch: a slot wall, the
 /// curve where two drill points meet) has a box a little wider than a turn, but it does not wind:
 /// its face is one turn wide, like any other band. A loop that goes back more than a turn (a
