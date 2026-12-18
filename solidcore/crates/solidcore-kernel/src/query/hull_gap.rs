@@ -309,13 +309,12 @@ fn pieces(curve: &HullCurve, interval @ [t0, t1]: [f64; 2]) -> Option<Vec<Vec<H>
     }
 }
 
-/// An upper bound, no more than `over`, on the distance from `curve` over `interval` to
-/// `surface`: at most 1.01 times the larger of `enough` and the gap, unless the halvings run out
-/// (then looser, still a bound). A distance past `over` that the curve reaches is returned as it
-/// is, so the answer is past `over` only where the gap is.
-/// `None` where there is no such answer: a surface without an axis, a weight not positive, a
-/// spline with no more control points than its degree, a curve past a cone's apex, or halvings
-/// that ran out with the bound still past `over`.
+/// An upper bound on the distance from `curve` over `interval` to `surface`: at most 1.01 times
+/// the larger of `enough` and the gap, and no more than `over` where the gap is not. A distance
+/// past `over` that the curve reaches is returned as it is. A piece whose halvings run out keeps
+/// its looser bound, past `over` too: the gap is then too near `over` to tell apart from it.
+/// `None` where there is no bound: a surface without an axis, a weight not positive, a spline
+/// with no more control points than its degree, or a curve past a cone's apex.
 #[must_use]
 pub fn hull_gap_bound(
     surface: &HullSurface,
@@ -324,7 +323,7 @@ pub fn hull_gap_bound(
     [enough, over]: [f64; 2],
 ) -> Option<f64> {
     let on = On::new(surface)?;
-    let mut todo = pieces(curve, interval)?;
+    let todo = pieces(curve, interval)?;
     if todo
         .iter()
         .flatten()
@@ -334,39 +333,42 @@ pub fn hull_gap_bound(
     }
     let mut reached = enough;
     let mut out = 0.0f64;
-    let mut halved = 0;
-    while let Some(piece) = todo.pop() {
-        for end in [piece.first(), piece.last()].into_iter().flatten() {
-            reached = reached.max(on.at(point(*end))?);
+    for first in todo {
+        // Each piece has its own halvings, so the order of the pieces (the direction the curve
+        // runs) does not decide which of them is left loose.
+        let (mut own, mut halved) = (vec![first], 0);
+        while let Some(piece) = own.pop() {
+            for end in [piece.first(), piece.last()].into_iter().flatten() {
+                reached = reached.max(on.at(point(*end))?);
+            }
+            // Past `over` the caller's limit is broken whatever the bound would come to.
+            if reached > over {
+                return Some(reached);
+            }
+            let bound = on.over(&piece)?;
+            // A bound past `over` over a curve not found there decides nothing: halve on.
+            if bound <= (SLACK * reached).min(over) || halved >= PIECES {
+                out = out.max(bound);
+                continue;
+            }
+            halved += 1;
+            // de Casteljau at the middle: the first points of each row, and the last.
+            let mut row = piece;
+            let (mut left, mut right) = (Vec::new(), Vec::new());
+            while let (Some(&a), Some(&b)) = (row.first(), row.last()) {
+                left.push(a);
+                right.push(b);
+                row = row
+                    .iter()
+                    .zip(row.iter().skip(1))
+                    .map(|(&a, &b)| mix(a, b, 0.5))
+                    .collect();
+            }
+            right.reverse();
+            own.extend([right, left]);
         }
-        // Past `over` the caller's limit is broken whatever the bound would come to.
-        if reached > over {
-            return Some(reached);
-        }
-        let bound = on.over(&piece)?;
-        // A bound past `over` over a curve not found there decides nothing: halve on.
-        if bound <= (SLACK * reached).min(over) || halved >= PIECES {
-            out = out.max(bound);
-            continue;
-        }
-        halved += 1;
-        // de Casteljau at the middle: the first points of each row, and the last.
-        let mut row = piece;
-        let (mut left, mut right) = (Vec::new(), Vec::new());
-        while let (Some(&a), Some(&b)) = (row.first(), row.last()) {
-            left.push(a);
-            right.push(b);
-            row = row
-                .iter()
-                .zip(row.iter().skip(1))
-                .map(|(&a, &b)| mix(a, b, 0.5))
-                .collect();
-        }
-        right.reverse();
-        todo.extend([right, left]);
     }
-    // Still past `over` when the halvings ran out is no finding that the gap is.
-    (out <= over).then_some(out)
+    Some(out)
 }
 
 #[cfg(test)]
@@ -441,5 +443,40 @@ mod tests {
             hull_gap_bound(&plane, &short, [0.0, 1.0], [1e-7, 1.0]),
             None
         );
+    }
+
+    #[test]
+    fn a_long_curve_is_decided_the_same_way_either_way_round() {
+        // 256 cubic spans swinging far off a plane, the first a little higher: only it passes
+        // the limit, at a point no knot or middle of a span lies on.
+        let plane = HullSurface::Plane {
+            origin: v(0.0, 0.0, 0.0),
+            u: v(1.0, 0.0, 0.0),
+            v: v(0.0, 1.0, 0.0),
+        };
+        let mut knots = vec![0.0];
+        for k in 0..=256 {
+            knots.extend([f64::from(k); 3]);
+        }
+        knots.push(256.0);
+        let mut points: Vec<[f64; 4]> = (0..769)
+            .map(|i| {
+                let a = if i < 3 { 2.34 } else { 2.30938 };
+                let z = [0.0, a, -a].get(i % 3).copied().unwrap_or(0.0);
+                [f64::from(u32::try_from(i).unwrap_or(0)), 0.0, z, 1.0]
+            })
+            .collect();
+        for _ in 0..2 {
+            let spline = HullCurve::Spline {
+                knots: &knots,
+                points: &points,
+            };
+            let bound = hull_gap_bound(&plane, &spline, [0.0, 256.0], [0.658125, 2.0 / 3.0]);
+            assert!(
+                bound.is_some_and(|b| b > 2.0 / 3.0 && b < 0.675501),
+                "{bound:?}"
+            );
+            points.reverse();
+        }
     }
 }
