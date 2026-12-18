@@ -29,7 +29,7 @@ use super::read::{
     arc_before_line, circular_boundary, planar_curves, planar_curves_within, planar_pieces,
     PlanarPiece, Run, NET_WORK,
 };
-use super::sheet::{close_admitted, parallel_faces, region_loops, sheet_regions, weld_lines};
+use super::sheet::{parallel_faces, region_loops, sheet_regions, weld_and_close, weld_lines};
 use crate::boolean::api_brep::{boolean_2d, Boolean2dOutcome};
 use crate::curve::curve::{Curve, CurveKind};
 use crate::eval::Frame;
@@ -1670,7 +1670,7 @@ fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
         b: p(10.0, 10.0),
     };
     let mut segs = [(None, line, ()), (None, up, ())];
-    assert!(close_admitted(
+    assert!(weld_and_close(
         &mut segs,
         &[None, vertex],
         &[1e-5; 2],
@@ -1681,7 +1681,7 @@ fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
     assert!(at.distance(line.end()) <= 1.4e-5 && at.distance(up.start()) <= 1e-5);
     // too far apart for both tolerances
     let mut segs = [(None, line, ()), (None, up, ())];
-    assert!(!close_admitted(
+    assert!(!weld_and_close(
         &mut segs,
         &[None, vertex],
         &[1e-5; 2],
@@ -1696,7 +1696,7 @@ fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
     };
     let vertex = Some((p(10.0 + 2.5e-5, 0.0), 2.8e-5));
     let mut segs = [(None, line, ()), (None, arc, ())];
-    assert!(!close_admitted(
+    assert!(!weld_and_close(
         &mut segs,
         &[None, vertex],
         &[1e-5; 2],
@@ -1714,7 +1714,62 @@ fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
     ];
     let vertex = Some((p(0.0, 0.0), 2.8e-5));
     let corners = [None, vertex, None, vertex];
-    assert!(!close_admitted(&mut segs, &corners, &[1e-5; 4], &[1e-5; 4]));
+    assert!(!weld_and_close(&mut segs, &corners, &[1e-5; 4], &[1e-5; 4]));
+    // line-to-arc lobes through one vertex: the weld alone would move each line onto its arc
+    // and bring it within the read tolerance, and the split would pair other ends
+    let arc_from = |x: f64, sign: f64| Seg2::Arc {
+        center: p(x, sign * 5.0),
+        radius: 5.0,
+        start: -sign * FRAC_PI_2,
+        sweep: FRAC_PI_2,
+    };
+    let lobe = |sign: f64| {
+        let (end, start) = (p(-sign * 1.3e-5, 0.0), p(sign * 8e-6, 0.0));
+        let arc = arc_from(sign * 8e-6, sign);
+        assert!(arc.start().distance(start) < 1e-12);
+        [
+            (None, arc, ()),
+            (
+                None,
+                Seg2::Line {
+                    a: arc.end(),
+                    b: p(-sign * 5.0, sign * 10.0),
+                },
+                (),
+            ),
+            (
+                None,
+                Seg2::Line {
+                    a: p(-sign * 5.0, sign * 10.0),
+                    b: end,
+                },
+                (),
+            ),
+        ]
+    };
+    let mut segs = [lobe(1.0), lobe(-1.0)].concat();
+    let corners = [vertex, None, None, vertex, None, None];
+    // each arc is met by the other lobe's line: 1.3e-5 before 8e-6, and turned half round
+    assert!(!weld_and_close(&mut segs, &corners, &[1e-5; 6], &[1e-5; 6]));
+    // a caller's read tolerance past the edge's: the weld moves the line 1.5e-5 to the arc
+    let mut segs = [
+        (
+            None,
+            Seg2::Line {
+                a: p(0.0, 5.0),
+                b: p(0.0, 0.0),
+            },
+            (),
+        ),
+        (None, arc_from(1.5e-5, 1.0), ()),
+    ];
+    let far = Some((p(2.5e-5, 0.0), 5.2e-5));
+    assert!(!weld_and_close(
+        &mut segs,
+        &[None, far],
+        &[2e-5; 2],
+        &[1e-5; 2]
+    ));
 }
 
 /// A join left open because the weld would move a line further than its tolerance does not

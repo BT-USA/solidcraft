@@ -428,19 +428,22 @@ pub fn weld_lines<T>(
     }
 }
 
-/// Closes what [`weld_lines`] leaves open at a corner whose line was read with an end farther
-/// from the vertex than `read`, the tolerance of its piece, admitted by the vertex's own
-/// (SolidCraft #24025). `corners` holds each vertex with that tolerance, `edges` each piece's
-/// edge tolerance. Two lines meet between their ends, at a point within both edge tolerances and
-/// the vertex's: no line moves further than its own edge's. `false` where such a corner cannot
-/// close so, or is at a vertex the loop passes twice (splitting the loop there pairs other ends):
-/// the loop is not read.
-pub fn close_admitted<T>(
+/// [`weld_lines`] at the tolerance `read` of each piece, then the corners whose line was read
+/// with an end farther from the vertex than that, admitted by the vertex's own (SolidCraft
+/// #24025). `corners` holds each vertex with that tolerance, `edges` each piece's edge
+/// tolerance. Such a corner must end up closed, within the vertex's tolerance, with no line
+/// moved further than its own edge's: two lines the weld leaves apart meet between their ends.
+/// `false` where it cannot, or is at a vertex the loop passes twice (splitting the loop there
+/// pairs other ends): the loop is not read.
+pub fn weld_and_close<T>(
     segs: &mut [(Option<VertexId>, Seg2, T)],
     corners: &[Option<(Point2, f64)>],
     read: &[f64],
     edges: &[f64],
 ) -> bool {
+    let raw: Vec<Seg2> = segs.iter().map(|(_, s, _)| *s).collect();
+    let points: Vec<_> = corners.iter().map(|c| c.map(|(p, _)| p)).collect();
+    weld_lines(segs, &points, read);
     let n = segs.len();
     for j in 0..n {
         let i = j.checked_sub(1).unwrap_or_else(|| n.saturating_sub(1));
@@ -448,6 +451,8 @@ pub fn close_admitted<T>(
             Some(&Some((vertex, ball))),
             Some((_, prev, _)),
             Some((_, next, _)),
+            Some(raw_prev),
+            Some(raw_next),
             Some(&read_i),
             Some(&read_j),
             Some(&tol_i),
@@ -456,6 +461,8 @@ pub fn close_admitted<T>(
             corners.get(j),
             segs.get(i),
             segs.get(j),
+            raw.get(i),
+            raw.get(j),
             read.get(i),
             read.get(j),
             edges.get(i),
@@ -464,12 +471,12 @@ pub fn close_admitted<T>(
         else {
             continue;
         };
-        let (prev, next) = (*prev, *next);
-        let (p, q) = (prev.end(), next.start());
+        // judged as read: the weld may bring such an end back within `read`
         let beyond = |s: &Seg2, end: Point2, tol: f64| {
             matches!(s, Seg2::Line { .. }) && end.distance(vertex) > tol
         };
-        if !(beyond(&prev, p, read_i) || beyond(&next, q, read_j)) {
+        if !(beyond(raw_prev, raw_prev.end(), read_i) || beyond(raw_next, raw_next.start(), read_j))
+        {
             continue;
         }
         // the split at a repeated vertex joins these ends to others, never checked here
@@ -481,22 +488,29 @@ pub fn close_admitted<T>(
         {
             return false;
         }
-        if p == q {
-            continue;
-        }
-        let (Seg2::Line { a, .. }, Seg2::Line { b, .. }) = (prev, next) else {
-            return false;
+        let (prev, next) = (*prev, *next);
+        let (p, q) = (prev.end(), next.start());
+        let at = if p == q {
+            p
+        } else {
+            let reach = tol_i + tol_j;
+            if !(matches!(prev, Seg2::Line { .. })
+                && matches!(next, Seg2::Line { .. })
+                && reach > 0.0)
+            {
+                return false;
+            }
+            p + (q - p) * (tol_i / reach)
         };
-        let reach = tol_i + tol_j;
-        if !(reach > 0.0 && p.distance(q) <= reach) {
-            return false;
-        }
-        let at = p + (q - p) * (tol_i / reach);
+        let held = |s: &Seg2, from: Point2, tol: f64| {
+            !matches!(s, Seg2::Line { .. }) || from.distance(at) <= tol
+        };
+        let kept = |s: &Seg2, other: Point2| !matches!(s, Seg2::Line { .. }) || other != at;
         if !(at.distance(vertex) <= ball
-            && p.distance(at) <= tol_i
-            && q.distance(at) <= tol_j
-            && a != at
-            && b != at)
+            && held(raw_prev, raw_prev.end(), tol_i)
+            && held(raw_next, raw_next.start(), tol_j)
+            && kept(&prev, prev.start())
+            && kept(&next, next.end()))
         {
             return false;
         }
@@ -518,7 +532,7 @@ pub fn close_admitted<T>(
 /// ([`Loop2::holds`]). The regions come in a canonical order: each loop starts at its smallest
 /// start point (x, then y, each rounded to the grid of `tol` so rounding noise does not decide),
 /// and holes and regions are sorted by that point, the larger first where two share it. `tol` (mm, at least the sheet's edges') is how far an edge's curve may end
-/// from its vertices; a line's end also as far as that vertex's own tolerance ([`close_admitted`]).
+/// from its vertices; a line's end also as far as that vertex's own tolerance ([`weld_and_close`]).
 ///
 /// # Errors
 ///
@@ -665,9 +679,7 @@ fn planar_face_regions_with_data<T: Clone>(
                     None => Ok(None),
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let points: Vec<_> = corners.iter().map(|c| c.map(|(p, _)| p)).collect();
-            weld_lines(&mut segs, &points, &tols);
-            if !close_admitted(&mut segs, &corners, &tols, &edges) {
+            if !weld_and_close(&mut segs, &corners, &tols, &edges) {
                 return Err(refused("an edge not read exactly in the plane"));
             }
             for (piece, data) in simple_loops_with_data(segs, |a, b| a.is_some() && a == b) {
