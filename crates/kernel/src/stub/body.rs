@@ -2036,6 +2036,12 @@ pub fn placed_faces_lap(_a: &PlacedFace<'_>, _b: &PlacedFace<'_>, _tol: f64) -> 
     unanswered("placed_faces_lap", None)
 }
 
+/// The plane to cut a planar face along an edge across it: counted, and none, in the stub build.
+#[must_use]
+pub fn seam_split_plane(_edge: [Vec3; 3], _normal: Vec3, _rim: &[[Vec3; 3]], _near: f64) -> Option<Plane> {
+    unanswered("seam_split_plane", None)
+}
+
 /// `a` combined with `b` by `op`.
 ///
 /// # Errors

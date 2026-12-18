@@ -15069,13 +15069,39 @@ fn a_tab_lying_on_a_wall_cuts_as_two_walls_of_metal() {
 /// its number, which the union of the two walls changes.
 #[test]
 fn a_tab_lying_on_a_wall_keeps_its_face_names() {
-    let names = |gap: f64| {
+    // Every face by name, with its area and centre. A face with no name of its own is keyed by its
+    // place in the order of the centres.
+    let faces = |gap: f64| {
         let s = box_with_a_tab_on_a_wall(gap);
         let state = s.model.state();
-        let all = solidcraft_doc::naming::face_names(&state.bodies[0]);
-        let (numbered, mut named): (Vec<String>, Vec<String>) = all.iter().cloned().partition(|n| n.contains(":face:"));
-        named.sort();
-        (named, numbered.len())
+        let body = &state.bodies[0];
+        let all = solidcraft_doc::naming::face_names(body);
+        let (mut numbered, mut out) = (Vec::new(), std::collections::BTreeMap::new());
+        for (i, name) in all.iter().enumerate() {
+            let at = body.body.face_centroid(i).unwrap().unwrap();
+            if name.contains(":face:") {
+                numbered.push(at);
+            } else {
+                assert!(out.insert(name.clone(), at).is_none(), "gap {gap}: two faces named {name}");
+            }
+        }
+        numbered.sort_by(|a, b| a.1.z.total_cmp(&b.1.z));
+        out.extend(numbered.into_iter().enumerate().map(|(k, at)| (format!("numbered {k}"), at)));
+        out
     };
-    assert_eq!(names(0.0), names(2e-5));
+    let (lapped, apart) = (faces(0.0), faces(2e-5));
+    assert_eq!(lapped.keys().collect::<Vec<_>>(), apart.keys().collect::<Vec<_>>());
+    // The wall's face and the tab's face that lie on each other lose the area they share.
+    let shared = 146.25;
+    let mut covered = 0;
+    for (name, &(area, centre)) in &lapped {
+        let (whole, was) = apart[name];
+        if (whole - area - shared).abs() < 0.01 {
+            assert!((centre.x - was.x).abs() < 1e-3, "{name} moved off its plane: {centre:?} {was:?}");
+            covered += 1;
+        } else {
+            assert!((whole - area).abs() < 0.01 && centre.dist(was) < 1e-3, "{name}: {area} at {centre:?}, was {whole} at {was:?}");
+        }
+    }
+    assert_eq!(covered, 2);
 }

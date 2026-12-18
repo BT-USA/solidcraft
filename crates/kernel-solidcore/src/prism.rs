@@ -5,7 +5,7 @@
 //! cut at their crossings and never refitted. Also the test of whether a record surface is a wall
 //! swept along a direction.
 
-use solidcore_record::{Plane, Region2, Seg2, Vec2};
+use solidcore_record::{Plane, Region2, Seg2, Vec2, Vec3};
 use solidcraft_geom::prelude::*;
 
 pub use solidcore_record::{BoundaryLoop, InputBoundary, RegionWithHistory};
@@ -121,6 +121,13 @@ pub use solidcore_ops::prism::PlacedFace;
 #[must_use]
 pub fn placed_faces_lap(a: &PlacedFace<'_>, b: &PlacedFace<'_>, tol: f64) -> Option<bool> {
     solidcore_ops::prism::placed_faces_lap(a, b, tol)
+}
+
+/// The plane to cut a planar face along a straight edge that runs across it. solidcore's
+/// ([`solidcore_ops::prism::seam_split_plane`]).
+#[must_use]
+pub fn seam_split_plane(edge: [Vec3; 3], normal: Vec3, rim: &[[Vec3; 3]], near: f64) -> Option<Plane> {
+    solidcore_ops::prism::seam_split_plane(edge, normal, rim, near)
 }
 
 fn plane_read_error(what: &str, e: solidcore_ops::Error) -> KernelError {

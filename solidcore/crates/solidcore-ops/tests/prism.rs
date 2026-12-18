@@ -13,13 +13,14 @@
 mod common;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_3, FRAC_PI_4, PI, TAU};
 
+use cad_geom::vec_geom::Vec3Geom;
 use solidcore::math::det;
 use solidcore_ops::prism::bridge_walls;
 use solidcore_ops::prism::{
     extrude_planar_regions, fill_channel, fitted_loop, loop_crosses_itself, loop_distance,
-    loop_holds, planar_faces_on, planar_regions_boolean, plane_section_regions, prism_equivalent,
-    prism_section, region_area, region_place, regions_overlap, segment_crossings, Contour,
-    FillFailure, FillOptions, FillSide, PrismSection, RegionPlace,
+    loop_holds, placed_faces_lap, planar_faces_on, planar_regions_boolean, plane_section_regions,
+    prism_equivalent, prism_section, region_area, region_place, regions_overlap, segment_crossings,
+    Contour, FillFailure, FillOptions, FillSide, PlacedFace, PrismSection, RegionPlace,
 };
 use solidcore_ops::{
     blend, make_box, make_cylinder, session, Blend, Body, BooleanOp, CheckLevel, Corners, Error,
@@ -3942,4 +3943,48 @@ fn loop_distance_is_the_gap_between_loops_and_zero_where_they_touch() {
     assert!((gap - 2.0).abs() < 1e-9, "{gap}");
     assert_eq!(loop_distance(&square(0.0), &square(1.0), 1e-9), Some(0.0));
     assert_eq!(loop_distance(&square(0.0), &square(3.0), f64::NAN), None);
+}
+
+/// Two faces lie on each other only where their planes stay within the tolerance over the area
+/// they share, wherever each face's frame has its origin: a face tilted about a line through one
+/// frame's origin is within it there and apart from the other face a hundred units away.
+#[test]
+fn placed_faces_lap_reads_the_gap_over_the_shared_area_not_at_the_origins() {
+    let wall = rectangle(v(0.0, 0.0), v(200.0, 20.0));
+    let at_origin = rectangle(v(100.0, 0.0), v(110.0, 10.0));
+    let near_edge = rectangle(v(0.0, 0.0), v(10.0, 10.0));
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let zero = Vec3::new(0.0, 0.0, 0.0);
+    let face = PlacedFace {
+        origin: zero,
+        u: x,
+        v: y,
+        out: z,
+        region: &wall,
+    };
+    for (tilt, lapped) in [(0.0, true), (5e-7, false)] {
+        let u = Vec3::new(1.0, 0.0, tilt).normalized().unwrap();
+        let out = Vec3::new(tilt, 0.0, -1.0).normalized().unwrap();
+        for (origin, region) in [(zero, &at_origin), (u * 100.0, &near_edge)] {
+            let tab = PlacedFace {
+                origin,
+                u,
+                v: y,
+                out,
+                region,
+            };
+            assert_eq!(
+                placed_faces_lap(&face, &tab, 1.5e-5),
+                Some(lapped),
+                "tilt {tilt}"
+            );
+            assert_eq!(
+                placed_faces_lap(&tab, &face, 1.5e-5),
+                Some(lapped),
+                "tilt {tilt}"
+            );
+        }
+    }
 }

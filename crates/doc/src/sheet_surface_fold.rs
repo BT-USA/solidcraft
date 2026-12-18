@@ -12,7 +12,7 @@ use cad_geom::det::DetMath;
 use solidcraft_geom::prelude::*;
 use std::sync::Arc;
 
-use cad_values::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
+use cad_values::{Loop2, Region2, Seg2, Vec2, Vec3};
 use solidcraft_feature_sheet_metal::{Bent, Development, Fold, Query, Rigid3};
 use solidcraft_geom::LINEAR_TOL;
 use solidcraft_kernel::api::topology::TopoLoop;
@@ -242,7 +242,7 @@ pub(crate) fn solid(
     work: &mut FlatWork,
     name: &dyn Fn(Piece, FaceRole) -> Option<String>,
 ) -> Result<(Body, Vec<Option<String>>)> {
-    solid_of(&Folded { dev, fold: Some(fold), flat: None, t }, pieces, forms, perforations, work, name)
+    folded_solid(&Folded { dev, fold: Some(fold), flat: None, t }, pieces, forms, perforations, work, name)
 }
 
 /// [`solid`] laid flat in the plane of the frame `flat` (the flat's): each piece a face of its own
@@ -259,11 +259,11 @@ pub(crate) fn solid_flat(
     work: &mut FlatWork,
     name: &dyn Fn(Piece, FaceRole) -> Option<String>,
 ) -> Result<(Body, Vec<Option<String>>)> {
-    solid_of(&Folded { dev, fold: None, flat: Some(flat), t }, pieces, &[], perforations, work, name)
+    folded_solid(&Folded { dev, fold: None, flat: Some(flat), t }, pieces, &[], perforations, work, name)
 }
 
 /// The solid of `pieces` where `f` carries them, with `forms` and `perforations` (see [`solid`]).
-fn solid_of(
+fn folded_solid(
     f: &Folded<'_>,
     pieces: PieceSource<'_>,
     forms: &[crate::sheet_surface_bead::Form],
@@ -300,7 +300,7 @@ fn solid_of(
     let groups = apart_at_laps(f, cells, work)?;
     if let [cells] = groups.as_slice() {
         let forms: Vec<_> = forms.iter().collect();
-        return sewn(f, cells, &forms, perforations, work, name);
+        return solid_of(f, cells, &forms, perforations, work, name);
     }
     // Walls that lie on each other are two faces of one place, which a sew cannot make one:
     // each side of the bend that leads to the lapping wall is closed by itself and the solids
@@ -308,7 +308,7 @@ fn solid_of(
     let mut parts = Vec::new();
     for cells in &groups {
         let forms: Vec<_> = forms.iter().filter(|form| cells.iter().any(|c| c.piece == Piece::Panel(form.panel))).collect();
-        parts.push(sewn(f, cells, &forms, perforations, work, name)?);
+        parts.push(solid_of(f, cells, &forms, perforations, work, name)?);
     }
     united(&parts)
 }
@@ -346,15 +346,13 @@ fn united(parts: &[(Body, Vec<Option<String>>)]) -> Result<(Body, Vec<Option<Str
             let mut cut = None;
             'seams: for ((part, _), q, face) in seams {
                 let Some(FaceSurface::Plane { normal, .. }) = kernel::face_surface(part, face) else { continue };
-                for (a, m, b) in edges_of(q, face) {
+                for edge in edges_of(q, face) {
                     // A straight edge that now runs across the face, not round it.
-                    let inside = (b - a).cross(m - a).len() <= near * (b - a).len()
-                        && !body.faces_within(m, near)?.iter().all(|&(f, _)| f != k)
-                        && !edges_of(&Query::of(&body), k).iter().any(|&(c, n, d)| [(c, n), (n, d)].iter().any(|&(c, d)| off(m, c, d) <= near));
-                    let Some(across) = normal.vec().cross(b - a).normalized().filter(|_| inside) else { continue };
-                    let Some(along) = (b - a).normalized() else { continue };
-                    let tool = SplitTool::Plane(Plane { origin: a, x: along, y: across.cross(along) });
-                    cut = Some(kernel::split_faces_with_map(&body, &[k], &tool)?);
+                    if body.faces_within(edge[1], near)?.iter().all(|&(f, _)| f != k) {
+                        continue;
+                    }
+                    let Some(tool) = kernel::seam_split_plane(edge, normal.vec(), &edges_of(&Query::of(&body), k), near) else { continue };
+                    cut = Some(kernel::split_faces_with_map(&body, &[k], &SplitTool::Plane(tool))?);
                     break 'seams;
                 }
             }
@@ -370,24 +368,37 @@ fn united(parts: &[(Body, Vec<Option<String>>)]) -> Result<(Body, Vec<Option<Str
         }
         k += 1;
     }
-    // A piece is named by the face it lies on whole.
+    // A piece keeps the one name of the faces it was made from that it lies on: every edge's
+    // middle and a point inside it. A piece that lies on faces of two names, or on none, has no
+    // name of its own.
     let now = Query::of(&body);
     let mut names = Vec::new();
     for (k, origins) in from.iter().enumerate() {
+        if let [only] = origins.as_slice() {
+            names.push(named(*only));
+            continue;
+        }
         let edges = edges_of(&now, k);
-        let holds = |&(operand, face): &(usize, usize)| {
-            parts
-                .get(operand)
-                .is_some_and(|(part, _)| edges.iter().all(|e| part.faces_within(e.1, near).is_ok_and(|on| on.iter().any(|f| f.0 == face))))
+        let Some(inside) = edges.first().map(|e| body.face_point_clear_of_edges(k, e[1], 10.0 * near)).transpose()?.flatten() else {
+            names.push(None);
+            continue;
         };
-        names.push(origins.iter().find(|o| holds(o)).or_else(|| origins.first()).and_then(|&o| named(o)));
+        let mut held = std::collections::BTreeSet::new();
+        for &(operand, face) in origins {
+            let Some((part, _)) = parts.get(operand) else { continue };
+            let on_rim = edges.iter().all(|e| part.faces_within(e[1], near).is_ok_and(|on| on.iter().any(|f| f.0 == face)));
+            if on_rim && part.point_lies_on_face(face, inside, near)?.is_some() {
+                held.insert(named((operand, face)));
+            }
+        }
+        names.push(if held.len() == 1 { held.pop_first().flatten() } else { None });
     }
     drop(now);
     Ok((body, names))
 }
 
 /// The ends and middle of each edge of face `f`.
-fn edges_of(q: &Query, f: usize) -> Vec<(Vec3, Vec3, Vec3)> {
+fn edges_of(q: &Query, f: usize) -> Vec<[Vec3; 3]> {
     let mut out = Vec::new();
     for l in q.face_loops(f).unwrap_or_default() {
         let TopoLoop::Edges(edges) = l else { continue };
@@ -395,19 +406,12 @@ fn edges_of(q: &Query, f: usize) -> Vec<(Vec3, Vec3, Vec3)> {
             let Some(points) = q.edge_points(oe.0 as usize, LINEAR_TOL) else { continue };
             if let (Some(a), Some(m), Some(b)) = (points.first(), points.get(points.len() / 2), points.last()) {
                 // A straight edge is two points, so its middle is between them.
-                let m = if points.len() == 2 { (a.1 + b.1) * 0.5 } else { m.1 };
-                out.push((a.1, m, b.1));
+                let m = if points.len() == 2 { a.1.lerp(b.1, 0.5) } else { m.1 };
+                out.push([a.1, m, b.1]);
             }
         }
     }
     out
-}
-
-/// How far `p` is from the segment `a`→`b`.
-fn off(p: Vec3, a: Vec3, b: Vec3) -> f64 {
-    let d = b - a;
-    let t = if d.dot(d) > 0.0 { ((p - a).dot(d) / d.dot(d)).clamp(0.0, 1.0) } else { 0.0 };
-    (p - a - d * t).len()
 }
 
 /// The most two walls may stand apart and still lie on each other: the finest tolerance the sew
@@ -423,7 +427,10 @@ fn laps(f: &Folded<'_>, cells: &[Cell], work: &mut FlatWork) -> Result<Vec<(usiz
     let mut walls = Vec::new();
     for c in cells {
         let (Piece::Panel(panel) | Piece::Tab(_, panel)) = c.piece else { continue };
-        // A rolled wall has no place of this kind, and is no flat wall to lie on another.
+        // A rolled wall is no flat wall to lie on another.
+        if f.fold.and_then(|fold| fold.axis(panel)).is_some() {
+            continue;
+        }
         let at = |p: Vec2, depth: f64| f.at(c.piece, p, depth).ok();
         let (Some(o), Some(x), Some(y), Some(z)) =
             (at(Vec2::ZERO, 0.0), at(Vec2::new(1.0, 0.0), 0.0), at(Vec2::new(0.0, 1.0), 0.0), at(Vec2::ZERO, 1.0))
@@ -513,7 +520,7 @@ fn apart_at_laps(f: &Folded<'_>, cells: Vec<Cell>, work: &mut FlatWork) -> Resul
 }
 
 /// The solid sewn from `cells`' faces and walls, with the faces of its `forms`.
-fn sewn(
+fn solid_of(
     f: &Folded<'_>,
     cells: &[Cell],
     forms: &[&crate::sheet_surface_bead::Form],

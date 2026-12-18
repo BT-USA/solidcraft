@@ -587,7 +587,7 @@ pub use prism::fill_channel;
 pub use prism::fill_margin;
 pub use prism::{
     BoundaryLoop, InputBoundary, PlacedFace, RegionWithHistory, parallel_faces, placed_faces_lap, planar_faces_on, planar_regions_boolean,
-    planar_regions_boolean_with_history, plane_section_regions, region_place, region_reach_lower, regions_overlap,
+    planar_regions_boolean_with_history, plane_section_regions, region_place, region_reach_lower, regions_overlap, seam_split_plane,
 };
 pub use prism::{BridgedWalls, ChannelFill, Contour, FillFailure, FillNote, FillOptions, FillRefusal, FillSide};
 pub use prism_curve::PlanarPiece;

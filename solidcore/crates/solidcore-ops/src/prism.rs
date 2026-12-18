@@ -20,6 +20,7 @@
 use cad_geom::det::DetMath;
 use cad_geom::profile::{ArcMap, Loop2Geom, Seg2Geom};
 use cad_geom::vec_geom::Vec3Geom;
+use cad_geom::Aabb2;
 use solidcore::blend::fillet_section::interval::Ivl;
 use solidcore::boolean::api_brep::{boolean_2d, boolean_2d_with_edge_history, Boolean2dOutcome};
 use solidcore::boolean::edge_history::{BoundaryHistory, EdgeSources};
@@ -1525,15 +1526,16 @@ pub struct PlacedFace<'a> {
 const FACING_TOL: f64 = 1e-6;
 
 /// Whether `a` and `b` lie back to back on one plane within `tol` and share area: the faces of
-/// two walls that lie on each other. `None` where the shared area is not decided.
+/// two walls that lie on each other. The planes are within `tol` of each other everywhere the
+/// boxes round the two faces meet, wherever the frames' origins lie. `None` where the shared area
+/// is not decided.
 #[must_use]
 #[allow(
     clippy::float_arithmetic,
     reason = "a rigid map between two planes' coordinates"
 )]
 pub fn placed_faces_lap(a: &PlacedFace<'_>, b: &PlacedFace<'_>, tol: f64) -> Option<bool> {
-    let apart = (b.origin - a.origin).dot(a.out).abs();
-    if (a.out + b.out).length() > FACING_TOL || apart > tol {
+    if (a.out + b.out).length() > FACING_TOL {
         return Some(false);
     }
     // `b`'s region in `a`'s coordinates.
@@ -1564,5 +1566,53 @@ pub fn placed_faces_lap(a: &PlacedFace<'_>, b: &PlacedFace<'_>, tol: f64) -> Opt
         outer: placed(&b.region.outer),
         holes: b.region.holes.iter().map(placed).collect(),
     };
+    let both = bounds(a.region).inflated(tol).intersection(&bounds(&moved));
+    if both.is_empty() {
+        return Some(false);
+    }
+    // How far `b`'s plane is from the point (x, y) of `a`'s, along `a`'s normal. It is linear in
+    // (x, y), so its greatest over a box is at a corner.
+    let facing = a.out.dot(b.out);
+    let gap = |x: f64, y: f64| (b.origin - a.origin - a.u * x - a.v * y).dot(b.out) / facing;
+    let (lo, hi) = (both.min, both.max);
+    if [(lo.x, lo.y), (hi.x, lo.y), (lo.x, hi.y), (hi.x, hi.y)]
+        .iter()
+        .any(|&(x, y)| gap(x, y).abs() > tol)
+    {
+        return Some(false);
+    }
     regions_overlap(a.region, &moved, tol)
+}
+
+/// The plane to cut a planar face of unit `normal` along, where `edge` (its start, middle and
+/// end) is straight and runs across the face, not along its `rim`: through the edge, square to
+/// the face. `None` for a curved edge, one of no length, one along the normal and one whose
+/// middle is within `near` of the rim.
+#[must_use]
+pub fn seam_split_plane(
+    edge: [Vec3; 3],
+    normal: Vec3,
+    rim: &[[Vec3; 3]],
+    near: f64,
+) -> Option<Plane> {
+    let [a, m, b] = edge;
+    let on = |p: Vec3, a: Vec3, b: Vec3| p.dist_to_segment(a, b) <= near;
+    if !on(m, a, b) || rim.iter().any(|&[c, n, d]| on(m, c, n) || on(m, n, d)) {
+        return None;
+    }
+    let x = (b - a).normalized()?;
+    let across = normal.cross(x).normalized()?;
+    Some(Plane {
+        origin: a,
+        x,
+        y: across.cross(x),
+    })
+}
+
+/// The box round a region's outer loop.
+fn bounds(r: &Region2) -> Aabb2 {
+    r.outer
+        .segs
+        .iter()
+        .fold(Aabb2::EMPTY, |all, s| all.union(&s.bounds()))
 }
