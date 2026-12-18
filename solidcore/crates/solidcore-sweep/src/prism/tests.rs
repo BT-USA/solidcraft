@@ -1798,9 +1798,10 @@ fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
         &[2e-5; 2],
         &[1e-5; 2]
     ));
-    // two lines at different heights, each 9e-6 from the vertex in the plane and 12e-6 in
-    // space: both admitted, but their ends are 24e-6 apart, past the 20e-6 they reach together
-    let at = Vec3::new(9e-6, 0.0, 0.0);
+    // two lines at different heights, their ends 18e-6 apart in the plane and the
+    // vertex 7e-6 along: at 8e-6 up and down they are 24e-6 apart, past the 20e-6 they reach
+    // together, and at 3e-6 the one admitted end meets the other between them
+    let at = Vec3::new(7e-6, 0.0, 0.0);
     let read = |z: f64, a: Point2, b: Point2, ends: [Vec3; 2], vertices| {
         read_line(&k, z, a, b, ends, 1e-5, vertices)
     };
@@ -1810,19 +1811,19 @@ fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
             p(0.0, 5.0),
             p(0.0, 0.0),
             [Vec3::new(0.0, 5.0, 0.0), at],
-            [1e-5, 1.3e-5],
+            [1e-5, 1.4e-5],
         );
         let (second, lift_j) = read(
             -z,
             p(1.8e-5, 0.0),
             p(5.0, 0.0),
             [at, Vec3::new(5.0, 0.0, 0.0)],
-            [1.3e-5, 1e-5],
+            [1.4e-5, 1e-5],
         );
         let mut segs = [(None, first, ()), (None, second, ())];
         let closed = weld_and_close(
             &mut segs,
-            &[None, Some((p(at.x, at.y), 1.3e-5))],
+            &[None, Some((p(at.x, at.y), 1.4e-5))],
             &[lift_i, lift_j],
             &[1e-5; 2],
             &[1e-5; 2],
