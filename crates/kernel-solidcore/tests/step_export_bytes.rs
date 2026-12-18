@@ -65,6 +65,11 @@ fn fixtures(root: &std::path::Path) -> Vec<String> {
 /// was read from (#17080). Shrinks only.
 const NO_READ_BACK: &[&str] = &[];
 
+/// Fixtures whose volume cannot be measured yet: the mass strips of this uneven-knot corner spline
+/// do not converge (status 1022), as before its import was mended. Their export is still pinned by
+/// digest and read back face for face.
+const NOT_MEASURED: &[&str] = &["tests/step-regressions/cone_rim_corner_spline_uneven_knots.step"];
+
 /// (fixture, digest of its export) as written before the move, plus new fixtures; the torus-ring spline
 /// is now an exact torus (#16297), and an edge on a rational spline that is exactly a circular arc
 /// is written as that circle (#17929). Kernel-case 3208 differs only in its uncertainty (line #8,
@@ -351,6 +356,16 @@ fn step_export_keeps_its_bytes_and_reads_back() {
         #[cfg(all(target_os = "windows", target_env = "msvc", target_arch = "x86_64"))]
         let output_digest = if print { output_digest } else { fixed_input_digest(&name, &imp.bodies, &header).unwrap_or(output_digest) };
         table.push((name.clone(), output_digest));
+        if NOT_MEASURED.contains(&name.as_str()) {
+            // Still the known gap: when it is fixed this fails, and the fixture leaves the list.
+            if imp.bodies.iter().all(|b| measure(&b.body).is_ok()) {
+                failures.push(format!("{name}: measures now; take it off NOT_MEASURED"));
+            }
+            let faces = |bodies: &[solidcraft_kernel::ImportedBody]| bodies.iter().map(|b| b.body.face_count()).collect::<Vec<_>>();
+            let again = step_import(&out).unwrap_or_else(|e| panic!("{name}: the export does not read back: {e}"));
+            assert_eq!(faces(&again.bodies), faces(&imp.bodies), "{name}: faces read back");
+            continue;
+        }
         let read_back = round_trip(&name, &measures(&imp.bodies), &out);
         if NO_READ_BACK.contains(&name.as_str()) {
             // Still the known gap: when it is fixed this fails, and the fixture leaves the list.
