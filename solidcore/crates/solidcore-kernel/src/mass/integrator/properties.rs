@@ -2159,42 +2159,6 @@ fn nearest_on_edge(
     Ok(Some(t))
 }
 
-/// The trim parameters at which a strip's correspondence `table` (linear between its points,
-/// from the trim's parameter to the edge curve's) reaches a knot of `curve` strictly inside
-/// `(e0, e1)`, where the edge's derivative, and the strip's integrand, may jump.
-///
-/// # Errors
-///
-/// Those of the curve's knots.
-fn edge_knot_breaks(
-    k: &Kernel,
-    curve: &Curve,
-    (e0, e1): (f64, f64),
-    table: &[(f64, f64)],
-) -> Result<Vec<f64>> {
-    let ivl = Extent1d::from_min_max(e0.min(e1), e0.max(e1));
-    let (knots, _) = curve.knots(k, Some(&ivl))?;
-    let mut out = Vec::new();
-    for pair in table.windows(2) {
-        let &[(ta, sa), (tb, sb)] = pair else {
-            continue;
-        };
-        if !(tb > ta && sb != sa) {
-            continue;
-        }
-        for &knot in &knots {
-            if knot <= e0.min(e1) || knot >= e0.max(e1) {
-                continue;
-            }
-            let tau = ta + (knot - sa) * (tb - ta) / (sb - sa);
-            if tau > ta && tau < tb {
-                out.push(tau);
-            }
-        }
-    }
-    Ok(out)
-}
-
 /// The grid of nearest points along each strip (see [`gap_closure`]).
 const CLOSURE_GRID: u32 = 64;
 
@@ -2681,70 +2645,55 @@ fn gap_closure(
                 .filter(|&t| t > c0 && t < c1)
                 .collect();
             breaks.extend(table.iter().map(|&(tau, _)| tau));
+            breaks.sort_by(f64::total_cmp);
+            breaks.dedup();
+            let mut strip = [0.0; 13];
+            // each piece with the grid segment holding it: its start, the edge's parameter
+            // there and the segment's slope
+            let pieces: Vec<[f64; 5]> = breaks
+                .windows(2)
+                .filter_map(|piece| {
+                    let [lo, hi] = piece else { return None };
+                    let mid = 0.5 * (lo + hi);
+                    let j = table
+                        .partition_point(|&(tau, _)| tau <= mid)
+                        .saturating_sub(1);
+                    let (Some(&(ta, sa)), Some(&(tb, sb))) = (table.get(j), table.get(j + 1))
+                    else {
+                        return None;
+                    };
+                    let slope = if tb > ta { (sb - sa) / (tb - ta) } else { 0.0 };
+                    Some([*lo, *hi, ta, sa, slope])
+                })
+                .collect();
             let trim = &side.trim;
-            let over = |breaks: Vec<f64>| -> Result<[f64; 13]> {
-                let mut breaks = breaks;
-                breaks.sort_by(f64::total_cmp);
-                breaks.dedup();
-                let mut strip = [0.0; 13];
-                // each piece with the grid segment holding it: its start, the edge's parameter
-                // there and the segment's slope
-                let pieces: Vec<[f64; 5]> = breaks
-                    .windows(2)
-                    .filter_map(|piece| {
-                        let [lo, hi] = piece else { return None };
-                        let mid = 0.5 * (lo + hi);
-                        let j = table
-                            .partition_point(|&(tau, _)| tau <= mid)
-                            .saturating_sub(1);
-                        let (Some(&(ta, sa)), Some(&(tb, sb))) = (table.get(j), table.get(j + 1))
-                        else {
-                            return None;
+            strip_pieces(
+                k,
+                &pieces,
+                &mut strip,
+                |k, &[lo, hi, ta, sa, slope], accept| {
+                    kronrod_parts(k, lo, hi, accuracy, &scale, accept, |tau, dy| {
+                        k.work_counters.add_mass_closure_evaluation();
+                        let d = trim.evaluate(k, tau, 1, true, false)?;
+                        let (Some(&uv), Some(&duv)) = (d.first(), d.get(1)) else {
+                            return Err(missing());
                         };
-                        let slope = if tb > ta { (sb - sa) / (tb - ta) } else { 0.0 };
-                        Some([*lo, *hi, ta, sa, slope])
+                        let (p, su, sv) = at(k, uv)?;
+                        let dp = su * duv.x + sv * duv.y;
+                        let t = sa + (tau - ta) * slope;
+                        let e = curve.evaluate(k, t, 1, true, false)?;
+                        let (Some(&ep), Some(&de)) = (e.first(), e.get(1)) else {
+                            return Err(missing());
+                        };
+                        let mut col = [0.0; 13];
+                        ruled_column(p - origin, dp, ep - origin, de * slope, 1.0, &mut col);
+                        for (o, c) in dy.iter_mut().zip(col) {
+                            *o = c;
+                        }
+                        Ok(())
                     })
-                    .collect();
-                strip_pieces(
-                    k,
-                    &pieces,
-                    &mut strip,
-                    |k, &[lo, hi, ta, sa, slope], accept| {
-                        kronrod_parts(k, lo, hi, accuracy, &scale, accept, |tau, dy| {
-                            k.work_counters.add_mass_closure_evaluation();
-                            let d = trim.evaluate(k, tau, 1, true, false)?;
-                            let (Some(&uv), Some(&duv)) = (d.first(), d.get(1)) else {
-                                return Err(missing());
-                            };
-                            let (p, su, sv) = at(k, uv)?;
-                            let dp = su * duv.x + sv * duv.y;
-                            let t = sa + (tau - ta) * slope;
-                            let e = curve.evaluate(k, t, 1, true, false)?;
-                            let (Some(&ep), Some(&de)) = (e.first(), e.get(1)) else {
-                                return Err(missing());
-                            };
-                            let mut col = [0.0; 13];
-                            ruled_column(p - origin, dp, ep - origin, de * slope, 1.0, &mut col);
-                            for (o, c) in dy.iter_mut().zip(col) {
-                                *o = c;
-                            }
-                            Ok(())
-                        })
-                    },
-                )?;
-                Ok(strip)
-            };
-            // Where those pieces do not converge, they also break where the correspondence
-            // reaches a knot of the edge curve: the edge's derivative jumps at a corner of a
-            // spline, and with it the strip's integrand, wherever the trim's own knots lie (an
-            // edge parametrised far from its arc length has its corners between the trim's).
-            // A strip that converges without them keeps its value.
-            let strip = if let Ok(strip) = over(breaks.clone()) {
-                strip
-            } else {
-                breaks.extend(edge_knot_breaks(k, curve, (e0, e1), &table)?);
-                over(breaks)?
-            };
+                },
+            )?;
             // the strip's area vector X_tau x X_w runs against the face's along the trim
             let sigma = if side.same { 1.0 } else { -1.0 };
             for (o, v) in sum.iter_mut().zip(strip) {
