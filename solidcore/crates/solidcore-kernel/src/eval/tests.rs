@@ -2156,11 +2156,11 @@ fn a_face_box_through_a_pole_does_not_depend_on_how_its_loop_is_written() {
         let (up, out) = det::sin_cos(latitude.to_radians());
         [out * c, out * s, up]
     };
-    let pole = [0.0, 0.0, 1.0];
+    let (pole, south) = ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0]);
     let rise = det::sin_cos(TAU / 8.0).0;
     // Each arc's ends, its circle's centre and its angle in degrees.
     let up = [0.0, 0.0, rise];
-    let patches = [
+    let mut patches = vec![
         vec![
             (at(0., 0.), pole, [0.; 3], 90.0_f64),
             (pole, at(150., 45.), [0.; 3], 45.0),
@@ -2191,8 +2191,54 @@ fn a_face_box_through_a_pole_does_not_depend_on_how_its_loop_is_written() {
             (pole, at(90., 0.), [0.; 3], 90.0),
             (at(90., 0.), at(0., 0.), [0.; 3], 90.0),
         ],
+        // Up to the pole and back down the same meridian.
+        vec![
+            (at(0., 0.), at(90., 0.), [0.; 3], 90.0),
+            (at(90., 0.), at(90., 45.), [0.; 3], 45.0),
+            (at(90., 45.), at(45., 45.), up, 45.0),
+            (at(45., 45.), pole, [0.; 3], 45.0),
+            (pole, at(45., 45.), [0.; 3], 45.0),
+            (at(45., 45.), at(0., 45.), up, 45.0),
+            (at(0., 45.), at(0., 0.), [0.; 3], 45.0),
+        ],
     ];
-    let widths = [240.0_f64, 240.0, 180.0, 90.0];
+    // Each patch's first longitude, width and least latitude.
+    let mut boxes = vec![
+        (0.0_f64, 240.0_f64, 0.0_f64),
+        (0.0, 240.0, 0.0),
+        (0.0, 180.0, 0.0),
+        (0.0, 90.0, 0.0),
+        (0.0, 90.0, 0.0),
+    ];
+    // Lunes, pole to pole and back: two visits with nothing but one edge between. Each is
+    // under half a turn: with no seam, a loop bounds the narrower of the two.
+    for (from, width) in [
+        (210.0, 30.0),
+        (0.0, 30.0),
+        (165.0, 30.0),
+        (345.0, 30.0),
+        (100.0, 5.0),
+        (40.0, 150.0),
+        (300.0, 175.0),
+    ] {
+        let (a, b) = (at(from + width, 0.), at(from, 0.));
+        patches.push(vec![
+            (south, a, [0.; 3], 90.0),
+            (a, pole, [0.; 3], 90.0),
+            (pole, b, [0.; 3], 90.0),
+            (b, south, [0.; 3], 90.0),
+        ]);
+        boxes.push((from, width, -90.0));
+    }
+    // Interior knots, in 256ths: the first six trials.
+    let spacings = [
+        [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        [1.0, 2.0, 8.0, 64.0, 160.0, 200.0],
+        [1.0, 8.0, 16.0, 64.0, 160.0, 200.0],
+        [5.0, 6.0, 8.0, 12.0, 160.0, 200.0],
+        [8.0, 10.0, 12.0, 16.0, 160.0, 200.0],
+        [1.0, 2.0, 128.0, 200.0, 220.0, 240.0],
+    ];
     // A pseudo-random fraction in (0, 1).
     let mut seed = 0x2545_f491_u64;
     let mut random = move || {
@@ -2201,7 +2247,7 @@ fn a_face_box_through_a_pole_does_not_depend_on_how_its_loop_is_written() {
         seed ^= seed << 17;
         ((seed % 9973) as f64 + 1.0) / 9975.0
     };
-    for (arcs, width) in patches.iter().zip(widths) {
+    for (arcs, (from, width, low)) in patches.iter().zip(boxes) {
         for first in 0..arcs.len() {
             let start = arcs[first].0;
             let mut ctrl = vec![[start[0], start[1], start[2], 1.0]];
@@ -2215,15 +2261,12 @@ fn a_face_box_through_a_pole_does_not_depend_on_how_its_loop_is_written() {
                     std::array::from_fn(|i| (o[i] + (a[i] + b[i] - 2.0 * o[i]) / (1.0 + cos)) * w);
                 ctrl.extend([[m[0], m[1], m[2], w], [b[0], b[1], b[2], 1.0]]);
             }
-            for trial in 0..8 {
+            for trial in 0..14 {
                 // Where the arcs' ends fall in the parameter: crowded, then anywhere.
                 let mut inner: Vec<f64> = (1..arcs.len())
-                    .map(|k| {
-                        if trial == 0 {
-                            k as f64 / 256.0
-                        } else {
-                            random()
-                        }
+                    .map(|k| match spacings.get(trial) {
+                        Some(fixed) => fixed[k - 1] / 256.0,
+                        None => random(),
                     })
                     .collect();
                 inner.sort_by(f64::total_cmp);
@@ -2250,15 +2293,15 @@ fn a_face_box_through_a_pole_does_not_depend_on_how_its_loop_is_written() {
                     let [u, v] = form::extent(&sphere, &[used.to_vec()], 1e-9)
                         .unwrap()
                         .expect("an extent");
-                    let off = u[0].rem_euclid(TAU);
+                    let off = (u[0] - from.to_radians()).rem_euclid(TAU);
                     let case = format!("{width}°, from {first}, trial {trial}, {forward}");
                     assert!(
-                        (u[1] - u[0] - width.to_radians()).abs() < 1e-7
-                            && off.min(TAU - off) < 1e-7,
+                        (u[1] - u[0] - width.to_radians()).abs() < 1e-8
+                            && off.min(TAU - off) < 1e-8,
                         "{case}: {u:?}"
                     );
                     assert!(
-                        v[0].abs() < 1e-7 && (v[1] - TAU / 4.0).abs() < 1e-7,
+                        (v[0] - low.to_radians()).abs() < 1e-8 && (v[1] - TAU / 4.0).abs() < 1e-7,
                         "{case}: {v:?}"
                     );
                 }

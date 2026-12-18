@@ -1162,24 +1162,35 @@ fn extent_raw(
                     }
                 })
                 .collect();
-            // (not upstream) A spline is sampled on every visit to a pole or an apex too, so each
-            // crossing is seen whatever its knots and whichever way it runs.
-            let visits = exact.map_or_else(Vec::new, |spline| {
+            // (not upstream) A spline is sampled on every visit to a pole or an apex, and between
+            // one visit and the next, so each is counted and no stretch between two goes unseen,
+            // whatever its knots and whichever way it runs.
+            let mut visits = exact.map_or_else(Vec::new, |spline| {
                 box_bound::at_poles(&eval, spline, [lowest, highest], reach)
             });
-            if exact.is_some() {
+            visits.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            if !visits.is_empty() {
                 let up = params.first() <= params.last();
+                let on = |t: f64| {
+                    at(t, None).is_some_and(|q| {
+                        eval.pole_within(q, reach)
+                            .is_ok_and(|p| p.iter().any(|p| *p))
+                    })
+                };
                 for &[a, b] in &visits {
                     // A visit at an end has the end's own sample.
                     let t = 0.5 * (a + b);
-                    let on = at(t, None).is_some_and(|q| {
-                        eval.pole_within(q, reach)
-                            .is_ok_and(|p| p.iter().any(|p| *p))
-                    });
-                    if a > lowest && b < highest && on {
+                    if a > lowest && b < highest && on(t) {
                         // One sample to a visit: two would be a step that says no angle.
                         params.retain(|u| *u < a || *u > b);
                         params.push(t);
+                    }
+                }
+                let from = std::iter::once(lowest).chain(visits.iter().map(|v| v[1]));
+                let to = visits.iter().map(|v| v[0]).chain(std::iter::once(highest));
+                for (a, b) in from.zip(to) {
+                    if a < b && !params.iter().any(|u| *u > a && *u < b) {
+                        params.push(0.5 * (a + b));
                     }
                 }
                 params.sort_by(|a, b| if up { a.total_cmp(b) } else { b.total_cmp(a) });
