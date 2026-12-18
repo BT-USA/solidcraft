@@ -164,6 +164,8 @@ fn cover_use_ends(brep: &mut Brep, stated: f64) {
 
 /// Intervals an edge's curve is measured over against each face's surface it bounds.
 pub(crate) const EDGE_GAP_SAMPLES: usize = 16;
+/// Intervals [`span_samples`] cuts each knot span into.
+const SPAN_GAP_SAMPLES: usize = 8;
 /// The least span of a face's parameter box along a direction of its surface that is not
 /// closed on itself, where its natural range has room ([`face_domain`]): 50 times the 2e-5 mm
 /// within which SMLib takes two of a surface's sides for one (#12757: a planar sliver face
@@ -1081,12 +1083,21 @@ impl<'t> Assembly<'t> {
                 };
                 let eval = CurveEval::new(curve).map_err(|m| m.to_string())?;
                 let mut gap = 0.0f64;
-                for k in 0..=EDGE_GAP_SAMPLES {
-                    let t = if k == EDGE_GAP_SAMPLES { t1 } else { t0 + (t1 - t0) * (k as f64 / EDGE_GAP_SAMPLES as f64) };
+                for t in gap_samples(curve, [t0, t1], false) {
                     // A point a pcurve or surface lacks is the record check's to name.
                     let (Some(q), Some(p)) = (solidcore_ops::pcurve::eval(c, t), eval.point(t)) else { continue };
                     if let Some(s) = on.point(q) {
                         gap = gap.max(s.dist(p));
+                    }
+                }
+                // Between those, only what lies off the surface: a pcurve that runs along its
+                // edge at another speed there is no gap, and counting it would fail the check.
+                for t in span_samples(curve, c, [t0, t1]) {
+                    let (Some(q), Some(p)) = (solidcore_ops::pcurve::eval(c, t), eval.point(t)) else { continue };
+                    if let Some(s) = on.point(q)
+                        && s.dist(p) > gap
+                    {
+                        gap = gap.max(tracked::near(&on, p, q).map_or(s.dist(p), |(_, off)| off.min(s.dist(p))));
                     }
                 }
                 let tolerance = self.edges.get(e as usize).map_or(0.0, |x| x.tolerance);
@@ -3098,6 +3109,22 @@ fn pcurve_span(c: &Curve2, d: usize) -> Option<[f64; 2]> {
     };
     let out = xs.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |o, x| [o[0].min(*x), o[1].max(*x)]);
     (out[0] <= out[1]).then_some(out)
+}
+
+/// Every knot span of the edge's curve and of its pcurve over `[t0, t1]` cut into
+/// [`SPAN_GAP_SAMPLES`]: a fit meets its curve at its knots and lies off between them, so the
+/// even samples alone can read none of the gap (#34354).
+fn span_samples(curve: &BCurve, pcurve: &Curve2, [t0, t1]: [f64; 2]) -> impl Iterator<Item = f64> {
+    let mut cut = vec![t0, t1];
+    if let BCurve::Spline { knots, .. } | BCurve::RationalSpline { knots, .. } = curve {
+        cut.extend(knots.iter().copied().filter(|k| *k > t0 && *k < t1));
+    }
+    let (Curve2::Spline { knots, .. } | Curve2::RationalSpline { knots, .. }) = pcurve;
+    cut.extend(knots.iter().copied().filter(|k| *k > t0 && *k < t1));
+    cut.sort_by(f64::total_cmp);
+    cut.dedup();
+    let spans: Vec<(f64, f64)> = cut.iter().copied().zip(cut.iter().copied().skip(1)).collect();
+    spans.into_iter().flat_map(|(a, b)| (1..SPAN_GAP_SAMPLES).map(move |k| a + (b - a) * (k as f64 / SPAN_GAP_SAMPLES as f64)))
 }
 
 /// On a plane also a spline's knot spans' middles, where its closed-form pcurve is checked:

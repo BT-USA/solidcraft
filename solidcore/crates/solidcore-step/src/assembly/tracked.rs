@@ -102,7 +102,7 @@ fn gap(on: &SurfaceEval, curve: &CurveEval, pc: &Curve2, [t0, t1]: [f64; 2]) -> 
 /// The nearest point of the surface to `p` found from the parameters `from` by Gauss-Newton steps
 /// (each at most [`LONGEST_STEP`] long, kept in the surface's box), and how far it lies from `p`:
 /// the one nearest `from`, not the nearest of the whole surface.
-fn near(on: &SurfaceEval, p: Vec3, from: [f64; 2]) -> Option<([f64; 2], f64)> {
+pub(super) fn near(on: &SurfaceEval, p: Vec3, from: [f64; 2]) -> Option<([f64; 2], f64)> {
     let domain = on.domain();
     let mut q = from;
     for _ in 0..NEWTON_STEPS {

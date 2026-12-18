@@ -173,13 +173,18 @@ const NOT_MEASURED: &[&str] = &["tests/step-regressions/cone_rim_corner_spline_u
 /// `cylinder_rim_two_edges_at_spline_seam.step`, `swept_tube_last_wall.step`) and the assembly
 /// are the bytes macOS wrote before, which glibc's rounding had made different on Linux.
 /// `elliptic_segment.step` (93f3d5f621) gets its pin.
+/// The import now measures an edge against its face between the knots too (#34354), and the gaps
+/// it finds there raise the writer's uncertainty, line #8, the only line that moved, in five rows:
+/// `cone_side_run_out_corner_spline.step` 1e-6 -> 1.68e-4, `thread_crest_band.step`
+/// 1e-6 -> 1.10e-4, `torus_ring_flat_one_loop.step` 1e-5 -> 3.66e-4 and both
+/// `rod_doubled_edge.step` 0.214071 -> 0.214283.
 #[rustfmt::skip]
 const DIGESTS: &[(&str, &str)] = &[
     ("solidcore/crates/solidcore-step/tests/fixtures/closed-spline-cylinder.step", "2b7d457b87394f2c"),
     ("solidcore/crates/solidcore-step/tests/fixtures/cone-wall-side-edge-bulging-into-its-gap.step", "f69c2c4bb066ee1f"),
     ("solidcore/crates/solidcore-step/tests/fixtures/cone-wall-starting-at-a-vertex-coarse-tolerance.step", "299a413ead9e56dc"),
     ("solidcore/crates/solidcore-step/tests/fixtures/discord-2026-10-30-fillet.step", "e277845d64c64e05"),
-    ("solidcore/crates/solidcore-step/tests/fixtures/rod_doubled_edge.step", "81af2a0906562b5a"),
+    ("solidcore/crates/solidcore-step/tests/fixtures/rod_doubled_edge.step", "fdc1bcc39dc006a9"),
     // #431: remeasuring the 24 over-wide edges and their vertices changes only #8, the
     // exported uncertainty, from 0.00010310795324751082 mm to 9.994469179163577E-5 mm.
     ("solidcore/crates/solidcore-step/tests/fixtures/rounded-cube-conic-corners.step", "bc5058ffbe75374e"),
@@ -227,7 +232,7 @@ const DIGESTS: &[(&str, &str)] = &[
     ("tests/step-regressions/cone_band_split_rim_same_winding.step", "d0cb565cdcb2a360"),
     ("tests/step-regressions/cone_rim_corner_spline_even_knots.step", "37190f236de6b7e4"),
     ("tests/step-regressions/cone_rim_corner_spline_uneven_knots.step", "3861543ee9b48d04"),
-    ("tests/step-regressions/cone_side_run_out_corner_spline.step", "adf7afbce848c9f2"),
+    ("tests/step-regressions/cone_side_run_out_corner_spline.step", "b20e3b98d0346f02"),
     ("tests/step-regressions/cr_edgetol_0001.step", "7773eee7c76dc421"),
     ("tests/step-regressions/curve_warnings_block.step", "8f67cfc7269c3aa3"),
     ("tests/step-regressions/cylinder_rim_off_its_wall.step", "87df449c1ae0a37d"),
@@ -240,18 +245,18 @@ const DIGESTS: &[(&str, &str)] = &[
     ("tests/step-regressions/hole_round_revolved.step", "260e07ac4dec005d"),
     ("tests/step-regressions/net_steps_back_within_tolerance.step", "f05af8eafaea1448"),
     ("tests/step-regressions/rod_cross_hole_rim_off_curve_start.step", "9a0a7306662bdff7"),
-    ("tests/step-regressions/rod_doubled_edge.step", "81af2a0906562b5a"),
+    ("tests/step-regressions/rod_doubled_edge.step", "fdc1bcc39dc006a9"),
     ("tests/step-regressions/rounded_disc_cut_vertices_off.step", "a0003d8feb3cfb6e"),
     ("tests/step-regressions/stepped_block_lens.step", "04c9ae5be0257814"),
     ("tests/step-regressions/stepped_block_plain.step", "1c2cdf7982d5694f"),
     ("tests/step-regressions/stepped_block_wide_lens.step", "7d224cd4212e4d8a"),
     ("tests/step-regressions/swept_tube_last_wall.step", "37fa0abf7c51eb7b"),
     ("tests/step-regressions/thin_plate_spline_round.step", "4a1427d30421c6aa"),
-    ("tests/step-regressions/thread_crest_band.step", "3a61cca531bd124b"),
+    ("tests/step-regressions/thread_crest_band.step", "0d6aec5a6d11c1ff"),
     ("tests/step-regressions/tiny_rounds_coarse_tolerance.step", "0909a2e6b030bd2c"),
     ("tests/step-regressions/torus_patch_and_rest.step", "021df09f0ee43427"),
     ("tests/step-regressions/torus_patch_and_rest_revolved.step", "6b2f15c1dc602029"),
-    ("tests/step-regressions/torus_ring_flat_one_loop.step", "ded747bda316bbb6"),
+    ("tests/step-regressions/torus_ring_flat_one_loop.step", "841bddc97012b188"),
     ("tests/step-regressions/tube_fitted_edge_seam_vertex.step", "9d0e6a896ea263d2"),
     ("tests/step-regressions/tube_patch_shorter_than_its_face.step", "fb3871bc4126a806"),
     ("tests/step-regressions/tube_windows_covering_every_angle.step", "391d9bb5c7644a82"),

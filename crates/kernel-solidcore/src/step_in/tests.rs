@@ -4421,8 +4421,13 @@ fn a_face_winding_two_turns_round_its_cylinder_imports_whole() {
     let ruled_area = |r: f64| 0.5 * (r * (r * r + c * c).sqrt() + c * c * (r + (r * r + c * c).sqrt()).det_ln());
     let volume = height * (outer * outer - inner * inner) / 2.0 * angle;
     let area = (outer + inner) * height * angle + 2.0 * (outer - inner) * height + 2.0 * angle * (ruled_area(outer) - ruled_area(inner));
+    // The strips' cubic fits of the two helices meet them at 15° knots and lie off the walls
+    // between: R(1 − cos 7.5° − (π/48)·sin 7.5°) = 3.67e-5 at R = 3, 2.44e-5 at R = 2. The
+    // tolerance is three times the gap, 1.10e-4.
+    let raised =
+        "solid 'Wire': 4 edges lie off their faces' surfaces by more than 0.000001 mm: their tolerances are the gaps they have (up to 1.100e-4 mm)";
     // SMLib's check fails the part as the reader makes it (#17706): the import says so.
-    assert_closed_measures(&t, volume, area, &[], true);
+    assert_closed_measures(&t, volume, area, &[raised], true);
 }
 
 /// No warning that a face was left out or that the solid came in as surfaces.
@@ -12804,6 +12809,21 @@ fn benchmark_structure_read() {
     }
     solidcraft_profile::set_enabled(false);
     println!("STEP_BENCH structure_read entities={entities} best_structure_less_parse_ms={best:.1}");
+}
+
+/// The run-out file's two side splines lie up to 5.6e-5 and 1.8e-5 mm off the cone, between
+/// the points their pcurves were fitted through: the import says so, with a tolerance that
+/// covers the gap (three times it, so at least 1.68e-4 mm), and SMLib's check finds no gap past
+/// its edge's tolerance (#34354).
+#[test]
+fn an_edge_off_its_face_between_its_knots_is_raised_and_named() {
+    let imp = step_import(include_str!("../../../../tests/step-regressions/cone_side_run_out_corner_spline.step")).unwrap();
+    let raised: Vec<&str> = imp.warnings.iter().filter(|w| w.contains("off their faces' surfaces")).map(String::as_str).collect();
+    let [warning] = raised.as_slice() else { panic!("{:?}", imp.warnings) };
+    assert!(warning.contains("2 edges lie off"), "{warning}");
+    let most: f64 = warning.split("up to ").nth(1).and_then(|x| x.split(' ').next()).and_then(|x| x.parse().ok()).unwrap();
+    assert!((1.68e-4..1e-3).contains(&most), "{warning}");
+    assert!(!imp.warnings.iter().any(|w| w.contains("Bad Gap")), "{:?}", imp.warnings);
 }
 
 /// A cone frustum (r 5 at z 0, r 3 at z 2, flat ends) whose top rim is one cubic spline of 118
