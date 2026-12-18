@@ -230,7 +230,7 @@ fn spline_pieces(knots: &[f64], points: &[H], [t0, t1]: [f64; 2]) -> Option<Vec<
     let p = knots
         .len()
         .checked_sub(points.len() + 1)
-        .filter(|p| *p >= 1)?;
+        .filter(|p| (1..points.len()).contains(p))?;
     let mut cut = vec![t0];
     cut.extend(knots.iter().copied().filter(|k| *k > t0 && *k < t1));
     cut.push(t1);
@@ -311,7 +311,10 @@ fn pieces(curve: &HullCurve, interval @ [t0, t1]: [f64; 2]) -> Option<Vec<Vec<H>
 
 /// An upper bound on the distance from `curve` over `interval` to `surface`: at most 1.01 times
 /// the larger of `enough` and the gap, unless the halvings run out (then looser, still a bound).
-/// `None` where there is no such bound: a surface without an axis, a weight not positive, a curve past a cone's apex, or a gap the curve reaches past `over`.
+/// A distance past `over` that the curve reaches is returned as it is, more than `over`.
+/// `None` where there is no such bound: a surface without an axis, a weight not positive, a
+/// spline with no more control points than its degree, a curve past a cone's apex, or halvings
+/// that ran out with the bound still past `over`.
 #[must_use]
 pub fn hull_gap_bound(
     surface: &HullSurface,
@@ -335,8 +338,9 @@ pub fn hull_gap_bound(
         for end in [piece.first(), piece.last()].into_iter().flatten() {
             reached = reached.max(on.at(point(*end))?);
         }
+        // Past `over` the caller's limit is broken whatever the bound would come to.
         if reached > over {
-            return None;
+            return Some(reached);
         }
         let bound = on.over(&piece)?;
         if bound <= SLACK * reached || halved >= PIECES {
@@ -359,7 +363,8 @@ pub fn hull_gap_bound(
         right.reverse();
         todo.extend([right, left]);
     }
-    Some(out)
+    // Loose past `over` (the halvings ran out) is no finding that the gap is.
+    (out <= over || out <= SLACK * reached).then_some(out)
 }
 
 #[cfg(test)]
@@ -410,5 +415,29 @@ mod tests {
         };
         let bound = hull_gap_bound(&plane, &spline, [0.0, 1.0], [1e-7, 10.0]);
         assert!(bound.is_some_and(|b| (0.5..=1.0).contains(&b)), "{bound:?}");
+    }
+
+    #[test]
+    fn a_gap_past_the_limit_is_returned_and_too_few_points_are_no_bound() {
+        let plane = HullSurface::Plane {
+            origin: v(0.0, 0.0, 0.0),
+            u: v(1.0, 0.0, 0.0),
+            v: v(0.0, 1.0, 0.0),
+        };
+        let line = HullCurve::Line {
+            start: v(0.0, 0.0, 0.0),
+            end: v(1.0, 0.0, 3.0),
+        };
+        let bound = hull_gap_bound(&plane, &line, [0.0, 1.0], [1e-7, 1.0]);
+        assert_eq!(bound, Some(3.0));
+        let points = [[0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0]];
+        let short = HullCurve::Spline {
+            knots: &[0.0, 0.0, 0.0, 1.0, 1.0],
+            points: &points,
+        };
+        assert_eq!(
+            hull_gap_bound(&plane, &short, [0.0, 1.0], [1e-7, 1.0]),
+            None
+        );
     }
 }
