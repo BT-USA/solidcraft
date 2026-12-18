@@ -545,6 +545,28 @@ fn straight_ends(k: &Kernel, curve: &Curve) -> Result<Option<(Point3, Point3, f6
     Ok(deviation.map(|d| (a, b, d)))
 }
 
+/// Whether faces `f` and `g` of `target` are both planar and lie in different planes (their
+/// normals differ, or their offsets do by more than `tol`).
+fn faces_in_different_planes(
+    k: &Kernel,
+    target: &Brep,
+    f: FaceId,
+    g: FaceId,
+    tol: f64,
+) -> Result<bool> {
+    let plane = |face: FaceId| -> Result<Option<(Point3, Vec3)>> {
+        match face::p2::surface(target, face)? {
+            Some(surface) => plane_of(k, surface),
+            None => Ok(None),
+        }
+    };
+    let (Some((p, n)), Some((q, m))) = (plane(f)?, plane(g)?) else {
+        return Ok(false);
+    };
+    let same_way = (n - m).length() <= tol || (n + m).length() <= tol;
+    Ok(!(same_way && (q - p).dot(n).abs() <= tol))
+}
+
 /// What a move of an edge onto its crease leaves to the trim: geometry that no longer
 /// meets where it did, which the faces the trim deletes must take away (else the trim
 /// is refused, never accommodated by a larger tolerance).
@@ -2994,6 +3016,8 @@ impl FilletSession<'_> {
         // whether the faces share a surface or merely meet along the rail. Creases and
         // section ends with no own-face match keep all the faces they lie on.
         let mut on_faces: Vec<Vec<FaceId>> = Vec::new();
+        // #32030: the faces a sheet edge touches at its end points only (see below)
+        let mut end_only: BTreeSet<(EdgeId, FaceId)> = BTreeSet::new();
         for &e in &lamina_edges {
             let mut on = Vec::new();
             for &f in &target_faces {
@@ -3003,6 +3027,38 @@ impl FilletSession<'_> {
                 };
                 if on_wall {
                     on.push(f);
+                }
+            }
+            // #32030: a curve that is not straight lies in one plane only. A face whose plane
+            // differs from that of a face the edge holds to the merge's own tolerance is met
+            // at the edge's end points, where the two planes cross: the edge is no rail of it,
+            // however near the face it stands over its length. (Below that tolerance the edge
+            // stands for both, as before.)
+            if on.len() > 1 && straight_ends(k, &edge_curve(k, &sheet, e)?)?.is_none() {
+                let mut whole: Vec<FaceId> = Vec::new();
+                for &f in &on {
+                    let holds = match continued_wall_geoms.get(&f) {
+                        Some(wall) => edge_on_continued_wall(k, &sheet, e, wall, tol)?,
+                        None => edge_on_surface(k, &sheet, e, self.objects.target, f, tol)?,
+                    };
+                    if holds {
+                        whole.push(f);
+                    }
+                }
+                if !whole.is_empty() && whole.len() < on.len() {
+                    let mut apart: Vec<FaceId> = Vec::new();
+                    for &g in on.iter().filter(|g| !whole.contains(g)) {
+                        let mut apart_from_all = true;
+                        for &f in &whole {
+                            apart_from_all &=
+                                faces_in_different_planes(k, self.objects.target, f, g, tol)?;
+                        }
+                        if apart_from_all {
+                            apart.push(g);
+                        }
+                    }
+                    on.retain(|g| !apart.contains(g));
+                    end_only.extend(apart.into_iter().map(|g| (e, g)));
                 }
             }
             let mut own: Vec<FaceId> = Vec::new();
@@ -3020,9 +3076,14 @@ impl FilletSession<'_> {
         let mut extensions: Vec<Extension> = Vec::new();
         let mut along: Vec<Curve> = Vec::new();
         let mut void_loops: Vec<Curve> = Vec::new();
+        // #32030: the (sheet edge, face) pairs whose whole edge an extension of the face covers:
+        // the face has no part of that edge to carry, its extension is the face there
+        let mut covered: BTreeSet<(EdgeId, FaceId)> = BTreeSet::new();
         for &f in &target_faces {
             let mut rails = Vec::new();
+            let mut rail_edges: Vec<EdgeId> = Vec::new();
             let mut cliff_rails = Vec::new();
+            let mut cliff_edges: Vec<EdgeId> = Vec::new();
             let rim = continued_walls.get(&f);
             for (&e, on) in lamina_edges.iter().zip(&on_faces) {
                 if on.contains(&f) {
@@ -3049,12 +3110,17 @@ impl FilletSession<'_> {
                             .any(|&(_, wall)| wall == f);
                     if fills_void {
                         cliff_rails.push(rail);
+                        cliff_edges.push(e);
                     } else {
                         rails.push(rail);
+                        rail_edges.push(e);
                     }
                 }
             }
-            for (rails, rim) in [(&rails, None), (&cliff_rails, rim)] {
+            for (rails, rail_edges, rim) in [
+                (&rails, &rail_edges, None),
+                (&cliff_rails, &cliff_edges, rim),
+            ] {
                 if rails.is_empty() {
                     continue;
                 }
@@ -3080,6 +3146,56 @@ impl FilletSession<'_> {
                         );
                     }
                     ExtendOutcome::Extended(made) => {
+                        for (rail, &e) in rails.iter().zip(rail_edges) {
+                            let whole = made.iter().flat_map(|ext| &ext.lp).any(|lc| {
+                                let ivl = lc.curve.natural_interval();
+                                match (
+                                    lc.curve.evaluate_point(k, ivl.min()),
+                                    lc.curve.evaluate_point(k, ivl.max()),
+                                ) {
+                                    (Ok(a), Ok(b)) => {
+                                        (a.distance(rail.start_point) <= on_tol
+                                            && b.distance(rail.end_point) <= on_tol)
+                                            || (a.distance(rail.end_point) <= on_tol
+                                                && b.distance(rail.start_point) <= on_tol)
+                                    }
+                                    _ => false,
+                                }
+                            });
+                            if whole {
+                                // and the rail's middle lies off the face, in the material,
+                                // between two tips that stay within `tol` of the face's edge
+                                // (a tangential meet at each end, as `extend` takes them): the
+                                // face's extension is the face over that span, with nothing of
+                                // the rail to imprint on it
+                                let all = rail.curve.natural_interval();
+                                let mid = all.evaluate(0.5);
+                                let classes = face::p2::classify_free_curve_on_face(
+                                    k,
+                                    self.objects.target,
+                                    f,
+                                    &rail.curve,
+                                    all,
+                                    tol,
+                                    true,
+                                )?;
+                                let middle = classes.iter().position(|c| {
+                                    c.mid == PointClassType::Unknown
+                                        && c.interval.min() <= mid
+                                        && mid <= c.interval.max()
+                                });
+                                if let Some(i) = middle {
+                                    let tip = |j: usize| {
+                                        classes
+                                            .get(j)
+                                            .is_some_and(|c| c.mid == PointClassType::Edge)
+                                    };
+                                    if i > 0 && tip(i - 1) && tip(i + 1) {
+                                        covered.insert((e, f));
+                                    }
+                                }
+                            }
+                        }
                         for ext in &made {
                             for &e in &ext.along {
                                 along.push(edge_curve(k, self.objects.target, e)?);
@@ -3139,7 +3255,10 @@ impl FilletSession<'_> {
         for &f in &target_faces {
             let mut on = Vec::new();
             for &e in &lamina_edges {
-                if edge_on_surface(k, &sheet, e, self.objects.target, f, on_tol)? {
+                if !end_only.contains(&(e, f))
+                    && !covered.contains(&(e, f))
+                    && edge_on_surface(k, &sheet, e, self.objects.target, f, on_tol)?
+                {
                     on.push(edge_curve(k, &sheet, e)?);
                 }
             }
