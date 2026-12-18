@@ -15088,6 +15088,23 @@ fn each_flange_of_a_feature_is_judged_by_its_own_angle() {
     assert!(warning.contains("Slant") && warning.contains("Ends"), "{warning}");
 }
 
+/// A name that holds the words the warning is built from still reads whole, and a rename of the
+/// flange or of the wall it runs through shows in the warning (#28885).
+#[test]
+fn a_flange_through_a_wall_warning_follows_a_rename() {
+    let mut s = Session::default();
+    let first = tray_with_a_slant(&mut s, json!({"flip": true, "name": "Lip \"A\" of the same sheet"})).unwrap_or_default();
+    assert!(first.contains("Lip \"A\" of the same sheet") && first.contains("Ends"), "{first}");
+    let warning_of =
+        |s: &mut Session, feature: &str| run(s, "timeline.inspect", json!({"feature": feature}))["warning"].as_str().unwrap_or("").to_string();
+    run(&mut s, "timeline.rename", json!({"feature": "Lip \"A\" of the same sheet", "name": "Rim"}));
+    let after = warning_of(&mut s, "Rim");
+    assert!(after.contains("\"Rim\"") && !after.contains("Lip"), "{after}");
+    run(&mut s, "timeline.rename", json!({"feature": "Ends", "name": "Back wall"}));
+    let after = warning_of(&mut s, "Rim");
+    assert!(after.contains("\"Back wall\"") && !after.contains("\"Ends\""), "{after}");
+}
+
 #[test]
 fn a_flange_that_only_touches_a_wall_builds_with_no_warning() {
     // Set back by the thickness at both ends, the slant stops on the walls' inner faces.

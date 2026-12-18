@@ -7428,10 +7428,9 @@ const FLANGE_THROUGH: [&str; 3] = ["the flange \"", "\" runs through \"", "\" of
 /// The warning of an edge flange `flange` that runs through `other`, a part of the same sheet.
 pub(crate) fn flange_through_warning(flange: &str, other: &str) -> String {
     let [head, middle, tail] = FLANGE_THROUGH;
-    // A straight quote in a name would end it early when the text is read back; the typographic
-    // one shows the same name and cannot be mistaken for the text around it.
-    let plain = |name: &str| name.replace('"', "\u{201d}");
-    format!("{head}{}{middle}{}{tail}", plain(flange), plain(other))
+    // The names stay as they are: a rename and the evaluation cache look for a feature's name in
+    // its neighbours' warnings, so a changed spelling would be missed.
+    format!("{head}{flange}{middle}{other}{tail}")
 }
 
 /// A flange's run-through warning ([`flange_through_warning`]) read back from its text: the text
@@ -7439,10 +7438,16 @@ pub(crate) fn flange_through_warning(flange: &str, other: &str) -> String {
 /// after it. `None` for any other text.
 pub fn flange_through_parts(text: &str) -> Option<(&str, &str, &str, &str)> {
     let [head, middle, tail] = FLANGE_THROUGH;
-    let (start, after) = text.split_once(tail)?;
-    let (rest, other) = start.rsplit_once(middle)?;
-    let (before, flange) = rest.rsplit_once(head)?;
-    Some((before, flange, other, after))
+    // A name may hold the words the warning is built from, so the pieces are tried from the first
+    // end to the last until one reads whole.
+    text.match_indices(tail).find_map(|(t, _)| {
+        let (start, after) = (text.get(..t)?, text.get(t + tail.len()..)?);
+        start.rmatch_indices(middle).find_map(|(m, _)| {
+            let (rest, other) = (start.get(..m)?, start.get(m + middle.len()..)?);
+            let (before, flange) = rest.rsplit_once(head)?;
+            Some((before, flange, other, after))
+        })
+    })
 }
 
 #[cfg(test)]
@@ -7455,8 +7460,8 @@ mod flange_through_tests {
         let text = flange_through_warning("Lip \"A\" of the same sheet", "Side \"runs through\" wall");
         let (before, flange, other, after) = flange_through_parts(&text).expect("the warning is read back");
         assert_eq!((before, after), ("", ""));
-        assert_eq!(flange, "Lip \u{201d}A\u{201d} of the same sheet");
-        assert_eq!(other, "Side \u{201d}runs through\u{201d} wall");
+        assert_eq!(flange, "Lip \"A\" of the same sheet");
+        assert_eq!(other, "Side \"runs through\" wall");
         let plain = flange_through_warning("Rim", "Back wall");
         assert_eq!(flange_through_parts(&format!("note; {plain}; later")), Some(("note; ", "Rim", "Back wall", "; later")));
     }
