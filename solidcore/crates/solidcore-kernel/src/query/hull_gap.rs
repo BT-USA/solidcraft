@@ -309,10 +309,11 @@ fn pieces(curve: &HullCurve, interval @ [t0, t1]: [f64; 2]) -> Option<Vec<Vec<H>
     }
 }
 
-/// An upper bound on the distance from `curve` over `interval` to `surface`: at most 1.01 times
-/// the larger of `enough` and the gap, unless the halvings run out (then looser, still a bound).
-/// A distance past `over` that the curve reaches is returned as it is, more than `over`.
-/// `None` where there is no such bound: a surface without an axis, a weight not positive, a
+/// An upper bound, no more than `over`, on the distance from `curve` over `interval` to
+/// `surface`: at most 1.01 times the larger of `enough` and the gap, unless the halvings run out
+/// (then looser, still a bound). A distance past `over` that the curve reaches is returned as it
+/// is, so the answer is past `over` only where the gap is.
+/// `None` where there is no such answer: a surface without an axis, a weight not positive, a
 /// spline with no more control points than its degree, a curve past a cone's apex, or halvings
 /// that ran out with the bound still past `over`.
 #[must_use]
@@ -343,7 +344,8 @@ pub fn hull_gap_bound(
             return Some(reached);
         }
         let bound = on.over(&piece)?;
-        if bound <= SLACK * reached || halved >= PIECES {
+        // A bound past `over` over a curve not found there decides nothing: halve on.
+        if bound <= (SLACK * reached).min(over) || halved >= PIECES {
             out = out.max(bound);
             continue;
         }
@@ -363,8 +365,8 @@ pub fn hull_gap_bound(
         right.reverse();
         todo.extend([right, left]);
     }
-    // Loose past `over` (the halvings ran out) is no finding that the gap is.
-    (out <= over || out <= SLACK * reached).then_some(out)
+    // Still past `over` when the halvings ran out is no finding that the gap is.
+    (out <= over).then_some(out)
 }
 
 #[cfg(test)]

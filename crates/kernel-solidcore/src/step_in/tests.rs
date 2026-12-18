@@ -12875,9 +12875,9 @@ fn a_cone_rim_that_is_a_corner_only_spline_reads_whatever_its_knot_gaps() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The face of [`an_edge_off_its_face_at_a_sharp_peak_is_covered_whole`], the control point
-/// `peak` mm off the plane and the four on either side of it `shoulder` mm.
-fn face_with_a_peak(peak: f64, shoulder: f64) -> String {
+/// The face of [`an_edge_off_its_face_at_a_sharp_peak_is_covered_whole`], control point `i`
+/// of its bottom edge `off(i)` mm off the plane.
+fn face_with_a_peak(off: impl Fn(usize) -> f64) -> String {
     let knots = [0.0, 0.96, 0.97, 0.98, 1.0];
     let mut t = String::from(HEAD);
     let mut poles = Vec::new();
@@ -12887,11 +12887,7 @@ fn face_with_a_peak(peak: f64, shoulder: f64) -> String {
             let id = 100 + poles.len();
             // x along the line at the Greville abscissae, so the curve runs evenly along it
             let x = 10.0 * (a + (b - a) * i as f64 / 12.0);
-            let z = match poles.len() {
-                24 => peak,
-                20..=28 => shoulder,
-                _ => 0.0,
-            };
+            let z = off(poles.len());
             t += &format!("#{id}=CARTESIAN_POINT('',({x:.12},0.,{z:.6}));\n");
             poles.push(format!("#{id}"));
         }
@@ -12945,7 +12941,7 @@ fn face_with_a_peak(peak: f64, shoulder: f64) -> String {
 /// whole of it all the same, from a bound on the curve's distance (#34354).
 #[test]
 fn an_edge_off_its_face_at_a_sharp_peak_is_covered_whole() {
-    let imp = step_import(&face_with_a_peak(1e-3, 0.0)).unwrap();
+    let imp = step_import(&face_with_a_peak(|i| if i == 24 { 1e-3 } else { 0.0 })).unwrap();
     let warning = imp.warnings.iter().find(|w| w.contains("off their faces' surfaces")).unwrap_or_else(|| panic!("{:?}", imp.warnings));
     assert!(warning.contains("1 edge"), "{warning}");
     let most: f64 = warning.split("up to ").nth(1).and_then(|x| x.split(' ').next()).and_then(|x| x.parse().ok()).unwrap();
@@ -12954,16 +12950,29 @@ fn an_edge_off_its_face_at_a_sharp_peak_is_covered_whole() {
     assert!(!imp.warnings.iter().any(|w| w.contains("Bad Gap")), "{:?}", imp.warnings);
     // 1.1 mm off at the knot, where seven samples a span read 0.22 mm: more than a tolerance
     // holds, and the face is refused for it as a sampled gap that large is
-    let told = match step_import(&face_with_a_peak(1.1, 0.0)) {
+    let told = match step_import(&face_with_a_peak(|i| if i == 24 { 1.1 } else { 0.0 })) {
         Ok(imp) => format!("{:?}", imp.warnings),
         Err(e) => e.to_string(),
     };
     assert!(told.contains("mm off the face's surface"), "{told}");
     // 0.670 mm at the knot, the samples reading 0.6585 mm: within 2% of each other, but only the
     // samples' figure takes the 1.5 margin under the 1 mm a tolerance holds
-    let told = match step_import(&face_with_a_peak(0.670, 0.665)) {
+    let told = match step_import(&face_with_a_peak(|i| match i {
+        24 => 0.670,
+        20..=28 => 0.665,
+        _ => 0.0,
+    })) {
         Ok(imp) => format!("{:?}", imp.warnings),
         Err(e) => e.to_string(),
     };
     assert!(told.contains("mm off the face's surface"), "{told}");
+    // and no more than 0.66631 mm, under the 2/3 mm the margin allows, with the two control
+    // points beside the knot higher than that: not refused for them
+    let imp = step_import(&face_with_a_peak(|i| match i {
+        23 | 25 => 0.670,
+        20..=28 => 0.664,
+        _ => 0.0,
+    }))
+    .unwrap();
+    assert!(!imp.warnings.iter().any(|w| w.contains("mm off the face's surface")), "{:?}", imp.warnings);
 }

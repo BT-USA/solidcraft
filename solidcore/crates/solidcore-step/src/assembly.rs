@@ -1109,8 +1109,10 @@ impl<'t> Assembly<'t> {
                 // is the gap. Other
                 // surfaces keep the sampled gap.
                 let enough = gap.max(0.5 * tolerance);
-                if let Some(bound) = hull_gap_bound(label, curve, [t0, t1], [enough, MAX_TOLERANCE])
-                    && (bound > 1.02 * enough || EDGE_GAP_MARGIN * bound > MAX_TOLERANCE)
+                // The largest gap `cover_edge` takes: the answer is past it only where the edge is.
+                let limit = MAX_TOLERANCE.max(tolerance) / EDGE_GAP_MARGIN;
+                if let Some(bound) = hull_gap_bound(label, curve, [t0, t1], [enough, limit])
+                    && (bound > 1.02 * enough || bound > limit)
                 {
                     gap = bound;
                 }
