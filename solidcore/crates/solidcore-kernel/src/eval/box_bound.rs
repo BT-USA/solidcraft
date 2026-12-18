@@ -172,12 +172,12 @@ pub(super) fn carry(
     let mut spans = spans_between(axes, curve, [from.min(to), from.max(to)]);
     if to < from {
         spans.reverse();
-        for (ctrl, _) in &mut spans {
+        for (ctrl, ..) in &mut spans {
             ctrl.reverse();
         }
     }
     for &d in round {
-        let turned = spans.iter().try_fold(0.0, |sum, (ctrl, err)| {
+        let turned = spans.iter().try_fold(0.0, |sum, (ctrl, err, _)| {
             let r = range(form, d, &piece(ctrl, *err, 0.0, 0))?;
             Some(sum + (r.hi - r.lo))
         });
@@ -187,7 +187,7 @@ pub(super) fn carry(
         let Some(at) = near.get_mut(d) else {
             continue;
         };
-        for (ctrl, err) in &spans {
+        for (ctrl, err, _) in &spans {
             walk(form, d, piece(ctrl, *err, *at, 0), at, |_| {});
         }
     }
@@ -199,7 +199,7 @@ pub(super) fn carry(
 pub(super) fn turned(form: &SurfaceEval, curve: &EvalCurve, ends: [f64; 2]) -> Option<f64> {
     let spans = spans_between(frame(form)?, curve, ends);
     let (mut sum, mut near) = (0.0, 0.0);
-    for (ctrl, err) in &spans {
+    for (ctrl, err, _) in &spans {
         walk(form, 0, piece(ctrl, *err, near, 0), &mut near, |r| {
             sum += r.hi - r.lo;
         });
@@ -207,8 +207,82 @@ pub(super) fn turned(form: &SurfaceEval, curve: &EvalCurve, ends: [f64; 2]) -> O
     Some(sum)
 }
 
+/// The parameter ranges within `[a, b]` over which the curve is on a pole or an apex, one to each
+/// visit, at a knot or inside a span. The turn across a pole is read from no point there:
+/// the loop's closure, or the face's side, settles it, once every visit is seen.
+pub(super) fn at_poles(
+    form: &SurfaceEval,
+    curve: &EvalCurve,
+    ends: [f64; 2],
+    reach: f64,
+) -> Vec<[f64; 2]> {
+    let mut found: Vec<[f64; 2]> = Vec::new();
+    let Some(axes) = frame(form) else {
+        return found;
+    };
+    // Where the surface meets its axis, as heights along it.
+    let heights: &[f64] = &match form {
+        SurfaceEval::Sphere { radius, .. } => vec![*radius, -*radius],
+        SurfaceEval::Cone {
+            radius_at_origin,
+            slope,
+            ..
+        } if *slope != 0.0 => vec![-radius_at_origin / slope],
+        SurfaceEval::Torus { major, minor, .. } if minor >= major => {
+            let h = (minor * minor - major * major).sqrt();
+            vec![h, -h]
+        }
+        _ => Vec::new(),
+    };
+    let mut left = MAX_PIECES;
+    let spans = spans_between(axes, curve, ends);
+    for &height in heights {
+        // Where this pole's ranges start: the next one does not run on from the last one's.
+        let first = found.len();
+        for (ctrl, err, span) in &spans {
+            let mut stack = vec![(ctrl.clone(), *span, 0)];
+            while let Some((ctrl, [lo, hi], depth)) = stack.pop() {
+                // The controls' box holds the piece: how near it comes, and how large it is.
+                let (mut gap, mut size) = (0.0_f64, 0.0_f64);
+                for (i, centre) in [0.0, 0.0, height].into_iter().enumerate() {
+                    let (min, max) = ctrl
+                        .iter()
+                        .filter_map(|c| c.get(i).map(|x| x / c[3]))
+                        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
+                            (a.min(x), b.max(x))
+                        });
+                    let off = (min - centre).max(centre - max).max(0.0);
+                    gap += off * off;
+                    size += (max - min) * (max - min);
+                }
+                if gap.sqrt() > reach / 2.0 + *err || left == 0 {
+                    continue;
+                }
+                let mid = 0.5 * (lo + hi);
+                if size.sqrt() <= reach / 4.0 || depth >= MAX_DEPTH || mid <= lo || mid >= hi {
+                    // Pieces come in order: one that runs on from the last is the same visit.
+                    match found.get_mut(first..).and_then(|f| f.last_mut()) {
+                        Some(last) if lo <= last[1] => last[1] = hi,
+                        _ => found.push([lo, hi]),
+                    }
+                    continue;
+                }
+                left -= 1;
+                let (first, second) = split(&ctrl);
+                stack.push((second, [mid, hi], depth + 1));
+                stack.push((first, [lo, mid], depth + 1));
+            }
+        }
+    }
+    found
+}
+
 /// The controls of each knot span of the curve over `[a, b]`, in the frame.
-fn spans_between(axes: &Axes, curve: &EvalCurve, [a, b]: [f64; 2]) -> Vec<(Controls, f64)> {
+fn spans_between(
+    axes: &Axes,
+    curve: &EvalCurve,
+    [a, b]: [f64; 2],
+) -> Vec<(Controls, f64, [f64; 2])> {
     let knots = curve.knots();
     let inner = knots.partition_point(|k| *k <= a);
     let mut start = a;
@@ -222,7 +296,8 @@ fn spans_between(axes: &Axes, curve: &EvalCurve, [a, b]: [f64; 2]) -> Vec<(Contr
     {
         if end > start {
             if let Some(c) = curve.bezier(start, end) {
-                spans.push(local(axes, &c));
+                let (ctrl, err) = local(axes, &c);
+                spans.push((ctrl, err, [start, end]));
             }
             start = end;
         }

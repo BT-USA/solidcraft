@@ -1162,20 +1162,26 @@ fn extent_raw(
                     }
                 })
                 .collect();
-            // (not upstream) A corner on a pole or an apex is at a knot: sampled there too, the
-            // loop is seen to pass it whatever the knot spacing.
-            if let Some(spline) = exact {
+            // (not upstream) A spline is sampled on every visit to a pole or an apex too, so each
+            // crossing is seen whatever its knots and whichever way it runs.
+            let visits = exact.map_or_else(Vec::new, |spline| {
+                box_bound::at_poles(&eval, spline, [lowest, highest], reach)
+            });
+            if exact.is_some() {
                 let up = params.first() <= params.last();
-                let mut knots = spline.knots().to_vec();
-                knots.dedup();
-                params.extend(knots.into_iter().filter(|k| {
-                    *k > lowest
-                        && *k < highest
-                        && at(*k, None).is_some_and(|q| {
-                            eval.pole_within(q, reach)
-                                .is_ok_and(|p| p.iter().any(|p| *p))
-                        })
-                }));
+                for &[a, b] in &visits {
+                    // A visit at an end has the end's own sample.
+                    let t = 0.5 * (a + b);
+                    let on = at(t, None).is_some_and(|q| {
+                        eval.pole_within(q, reach)
+                            .is_ok_and(|p| p.iter().any(|p| *p))
+                    });
+                    if a > lowest && b < highest && on {
+                        // One sample to a visit: two would be a step that says no angle.
+                        params.retain(|u| *u < a || *u > b);
+                        params.push(t);
+                    }
+                }
                 params.sort_by(|a, b| if up { a.total_cmp(b) } else { b.total_cmp(a) });
             }
             for t in params {
@@ -1316,8 +1322,22 @@ fn extent_raw(
                     // anywhere and back inside it. It goes with the sample off the pole, whose
                     // point also settles the turn.
                     let pole = |s: &(f64, [f64; 2], [bool; 2], usize)| s.2[0] || s.2[1];
+                    // Walked from where the edge has left a pole to where it next reaches one:
+                    // the hair of it at the pole has the angle of either side.
+                    let off = |t: f64, side: usize| {
+                        visits
+                            .iter()
+                            .find(|v| v[0] <= t && t <= v[1])
+                            .map_or(t, |v| ix(v, side))
+                    };
+                    let ends = [off(a.0, 1), off(b.0, 0)];
+                    if ends[0] >= ends[1] {
+                        continue;
+                    }
                     let (passed, near) = match (pole(a), pole(b)) {
-                        (true, false) => (b.3, box_bound::carry(&eval, spline, [b.0, a.0], b.1)),
+                        (true, false) => {
+                            (b.3, box_bound::carry(&eval, spline, [b.0, ends[0]], b.1))
+                        }
                         (false, true) => (a.3, a.1),
                         _ if a.3 == b.3 => (a.3, a.1),
                         // A pole between them, on no sample.
@@ -1328,7 +1348,6 @@ fn extent_raw(
                             continue;
                         };
                         for (sign, top) in [1.0, -1.0].into_iter().zip(row) {
-                            let ends = [a.0, b.0];
                             let near = ix(&near, d);
                             if let Some(x) = box_bound::reach(
                                 &eval, spline, ends, near, d, sign, *top, SLACK, &mut left,

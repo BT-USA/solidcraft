@@ -2137,11 +2137,12 @@ fn a_face_box_holds_a_spline_that_goes_round_beside_a_pole() {
     }
 }
 
-/// The longitude changes by 150° or 240° in the step over the pole, and by less along the spans
-/// beside it: the box is the patch's 240° wherever the knots are, the pole between two samples or
-/// not.
+/// A loop through a pole: the turn across it is what closes the loop, so the box is the patch's
+/// wherever the knots are, however the parameter is spaced, whichever way the curve runs and
+/// wherever it starts. The pole is a corner with 150° or 240° between the sides, or inside one
+/// arc that runs smoothly over it (a half turn).
 #[test]
-fn a_face_box_follows_a_spline_that_turns_far_at_a_pole() {
+fn a_face_box_through_a_pole_does_not_depend_on_how_its_loop_is_written() {
     let sphere = Surface::Sphere {
         frame: Frame {
             origin: [0.; 3],
@@ -2160,7 +2161,7 @@ fn a_face_box_follows_a_spline_that_turns_far_at_a_pole() {
     // Each arc's ends, its circle's centre and its angle in degrees.
     let up = [0.0, 0.0, rise];
     let patches = [
-        [
+        vec![
             (at(0., 0.), pole, [0.; 3], 90.0_f64),
             (pole, at(150., 45.), [0.; 3], 45.0),
             (at(150., 45.), at(240., 45.), up, 90.0),
@@ -2168,7 +2169,7 @@ fn a_face_box_follows_a_spline_that_turns_far_at_a_pole() {
             (at(240., 0.), at(120., 0.), [0.; 3], 120.0),
             (at(120., 0.), at(0., 0.), [0.; 3], 120.0),
         ],
-        [
+        vec![
             (at(0., 0.), pole, [0.; 3], 90.0),
             (pole, at(240., 45.), [0.; 3], 45.0),
             (at(240., 45.), at(150., 45.), up, 90.0),
@@ -2176,52 +2177,91 @@ fn a_face_box_follows_a_spline_that_turns_far_at_a_pole() {
             (at(150., 0.), at(75., 0.), [0.; 3], 75.0),
             (at(75., 0.), at(0., 0.), [0.; 3], 75.0),
         ],
+        // Over the pole inside one arc.
+        vec![
+            (at(0., 0.), at(0., 45.), [0.; 3], 45.0),
+            (at(0., 45.), at(180., 45.), [0.; 3], 90.0),
+            (at(180., 45.), at(180., 0.), [0.; 3], 45.0),
+            (at(180., 0.), at(90., 0.), [0.; 3], 90.0),
+            (at(90., 0.), at(0., 0.), [0.; 3], 90.0),
+        ],
+        // The octant.
+        vec![
+            (at(0., 0.), pole, [0.; 3], 90.0),
+            (pole, at(90., 0.), [0.; 3], 90.0),
+            (at(90., 0.), at(0., 0.), [0.; 3], 90.0),
+        ],
     ];
-    let start = at(0., 0.);
-    let loops = patches.map(|arcs| {
-        let mut homogeneous = vec![[start[0], start[1], start[2], 1.0]];
-        for (a, b, o, angle) in arcs {
-            let (cos, w) = (
-                det::cos(angle.to_radians()),
-                det::cos(angle.to_radians() / 2.0),
-            );
-            let m: [f64; 3] =
-                std::array::from_fn(|i| (o[i] + (a[i] + b[i] - 2.0 * o[i]) / (1.0 + cos)) * w);
-            homogeneous.extend([[m[0], m[1], m[2], w], [b[0], b[1], b[2], 1.0]]);
-        }
-        homogeneous
-    });
-    // Interior knots, in 256ths.
-    let spacings = [
-        [1.0, 2.0, 8.0, 64.0, 160.0],
-        [1.0, 8.0, 16.0, 64.0, 160.0],
-        [5.0, 6.0, 8.0, 12.0, 160.0],
-        [8.0, 10.0, 12.0, 16.0, 160.0],
-    ];
-    for (patch, homogeneous) in loops.iter().enumerate() {
-        for inner in spacings {
-            let mut knots = vec![0.0; 3];
-            knots.extend(inner.iter().flat_map(|k| [k / 256.0, k / 256.0]));
-            knots.extend([1.0; 3]);
-            let edge = Curve::RationalSpline {
-                knots,
-                homogeneous: homogeneous.clone(),
-            };
-            for forward in [true, false] {
-                let used = [(&edge, [0.0, 1.0], forward)];
-                let [u, v] = form::extent(&sphere, &[used.to_vec()], 1e-9)
-                    .unwrap()
-                    .expect("an extent");
-                let off = u[0].rem_euclid(TAU);
-                assert!(
-                    (u[1] - u[0] - 240.0_f64.to_radians()).abs() < 1e-8
-                        && off.min(TAU - off) < 1e-8,
-                    "{patch}, {inner:?}, {forward}: {u:?}"
+    let widths = [240.0_f64, 240.0, 180.0, 90.0];
+    // A pseudo-random fraction in (0, 1).
+    let mut seed = 0x2545_f491_u64;
+    let mut random = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        ((seed % 9973) as f64 + 1.0) / 9975.0
+    };
+    for (arcs, width) in patches.iter().zip(widths) {
+        for first in 0..arcs.len() {
+            let start = arcs[first].0;
+            let mut ctrl = vec![[start[0], start[1], start[2], 1.0]];
+            for k in 0..arcs.len() {
+                let (a, b, o, angle) = arcs[(first + k) % arcs.len()];
+                let (cos, w) = (
+                    det::cos(angle.to_radians()),
+                    det::cos(angle.to_radians() / 2.0),
                 );
-                assert!(
-                    v[0].abs() < 1e-8 && (v[1] - TAU / 4.0).abs() < 1e-7,
-                    "{patch}, {inner:?}, {forward}: {v:?}"
-                );
+                let m: [f64; 3] =
+                    std::array::from_fn(|i| (o[i] + (a[i] + b[i] - 2.0 * o[i]) / (1.0 + cos)) * w);
+                ctrl.extend([[m[0], m[1], m[2], w], [b[0], b[1], b[2], 1.0]]);
+            }
+            for trial in 0..8 {
+                // Where the arcs' ends fall in the parameter: crowded, then anywhere.
+                let mut inner: Vec<f64> = (1..arcs.len())
+                    .map(|k| {
+                        if trial == 0 {
+                            k as f64 / 256.0
+                        } else {
+                            random()
+                        }
+                    })
+                    .collect();
+                inner.sort_by(f64::total_cmp);
+                let mut knots = vec![0.0; 3];
+                knots.extend(inner.iter().flat_map(|k| [*k, *k]));
+                knots.extend([1.0; 3]);
+                let mut homogeneous = ctrl.clone();
+                // Knots inserted (the same curve), in every other trial.
+                for _ in 0..(trial % 2) * 6 {
+                    let new = random();
+                    let k = knots.partition_point(|x| *x <= new) - 1;
+                    let blend = |i: usize| {
+                        let f = (new - knots[i]) / (knots[i + 2] - knots[i]);
+                        let (p, q): ([f64; 4], [f64; 4]) = (homogeneous[i - 1], homogeneous[i]);
+                        std::array::from_fn::<f64, 4, _>(|j| (1.0 - f) * p[j] + f * q[j])
+                    };
+                    let (a, b) = (blend(k - 1), blend(k));
+                    homogeneous.splice(k - 1..k, [a, b]);
+                    knots.insert(k + 1, new);
+                }
+                let edge = Curve::RationalSpline { knots, homogeneous };
+                for forward in [true, false] {
+                    let used = [(&edge, [0.0, 1.0], forward)];
+                    let [u, v] = form::extent(&sphere, &[used.to_vec()], 1e-9)
+                        .unwrap()
+                        .expect("an extent");
+                    let off = u[0].rem_euclid(TAU);
+                    let case = format!("{width}°, from {first}, trial {trial}, {forward}");
+                    assert!(
+                        (u[1] - u[0] - width.to_radians()).abs() < 1e-7
+                            && off.min(TAU - off) < 1e-7,
+                        "{case}: {u:?}"
+                    );
+                    assert!(
+                        v[0].abs() < 1e-7 && (v[1] - TAU / 4.0).abs() < 1e-7,
+                        "{case}: {v:?}"
+                    );
+                }
             }
         }
     }
