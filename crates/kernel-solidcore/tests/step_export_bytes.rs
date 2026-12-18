@@ -23,7 +23,9 @@ use cad_geom::det::DetMath;
 extern crate solidcraft_kernel_solidcore as solidcraft_kernel;
 
 use solidcore_record::Vec3;
-use solidcraft_kernel::{ExportBody, ExportProduct, StepHeader, box_solid, cylinder, measure, step_export_bodies, step_export_products, step_import};
+use solidcraft_kernel::{
+    ExportBody, ExportProduct, KernelError, StepHeader, box_solid, cylinder, measure, step_export_bodies, step_export_products, step_import,
+};
 
 /// FNV-1a, 64 bits: a stable digest of the written text.
 fn digest(text: &str) -> String {
@@ -357,9 +359,17 @@ fn step_export_keeps_its_bytes_and_reads_back() {
         let output_digest = if print { output_digest } else { fixed_input_digest(&name, &imp.bodies, &header).unwrap_or(output_digest) };
         table.push((name.clone(), output_digest));
         if NOT_MEASURED.contains(&name.as_str()) {
-            // Still the known gap: when it is fixed this fails, and the fixture leaves the list.
-            if imp.bodies.iter().all(|b| measure(&b.body).is_ok()) {
-                failures.push(format!("{name}: measures now; take it off NOT_MEASURED"));
+            // Still the known gap, and no other: the one body's mass properties fail with status
+            // 1022. When it is fixed this fails, and the fixture leaves the list.
+            match imp.bodies.as_slice() {
+                [body] => match measure(&body.body) {
+                    Ok(_) => failures.push(format!("{name}: measures now; take it off NOT_MEASURED")),
+                    // The wrapper says this status in its words only.
+                    Err(KernelError::Wrapper { call, error, .. })
+                        if call == "SMLib mass properties" && error.words.ends_with("mass_properties: solidcore failed (status 1022)") => {}
+                    Err(e) => failures.push(format!("{name}: mass properties were to fail with status 1022: {e:?}")),
+                },
+                bodies => failures.push(format!("{name}: {} bodies, not one", bodies.len())),
             }
             let faces = |bodies: &[solidcraft_kernel::ImportedBody]| bodies.iter().map(|b| b.body.face_count()).collect::<Vec<_>>();
             let again = step_import(&out).unwrap_or_else(|e| panic!("{name}: the export does not read back: {e}"));
