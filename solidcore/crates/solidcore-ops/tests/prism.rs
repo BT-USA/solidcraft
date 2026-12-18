@@ -369,9 +369,9 @@ fn a_band_ending_just_inside_a_slanted_flange_unites_with_it() {
         },
         holes: vec![],
     };
-    for inset in [1e-5, 1.1e-5, 1.5e-5, 1.99e-5, 2e-5] {
+    for inset in [1e-5, 1.1e-5, 1.5e-5, 1.8e-5, 1.99e-5, 2e-5] {
         let band = rectangle(v(inset, 0.0), v(100.0 - inset, 5.0));
-        for (a, b) in [(&flange, &band), (&band, &flange)] {
+        for (a, b, flange_first) in [(&flange, &band, true), (&band, &flange, false)] {
             let out = planar_regions_boolean(
                 std::slice::from_ref(a),
                 std::slice::from_ref(b),
@@ -391,6 +391,37 @@ fn a_band_ending_just_inside_a_slanted_flange_unites_with_it() {
                         && (q.x - x).abs() <= 1.5e-5 + 1e-12
                 });
                 assert_eq!(ends.count(), 1, "inset {inset:e} end {x}: {out:?}");
+            }
+            // the joints with the slants stay within the same bound of the flange's corners;
+            // at 2e-5 the band's corners are vertices of their own, that far in
+            let bound: f64 = if inset < 2e-5 { 1.5e-5 } else { inset };
+            let joints = out[0].outer.segs.iter().map(start);
+            for q in joints.filter(|q| (q.y - 5.0).abs() < 1e-3) {
+                let off = q.x.abs().min((q.x - 100.0).abs());
+                assert!(off <= bound + 1e-12, "inset {inset:e}: {out:?}");
+            }
+            // At 1.8e-5 two lines meet at tp/(tp + tq) of the way across, tp and tq their
+            // recorded edge tolerances, so neither moves past its own; the vertex itself
+            // (5e-6 in from the flange's corner in one order) would not do that. The union
+            // records them by operand order: flange first, slants 1.4e-5 and 1.35e-5
+            // against band ends of 1e-5; band first, band ends 1.3e-5 against slants of 1e-5.
+            if inset == 1.8e-5 {
+                let [left, right] = if flange_first {
+                    [14.0 / 24.0, 13.5 / 23.5]
+                } else {
+                    [10.0 / 23.0, 10.0 / 23.0]
+                };
+                for want in [inset * left, 100.0 - inset * right] {
+                    let joints = out[0].outer.segs.iter().map(start);
+                    let at = joints
+                        .filter(|q| (q.y - 5.0).abs() < 1e-3 && (q.x - want).abs() < 1.0)
+                        .map(|q| q.x)
+                        .collect::<Vec<_>>();
+                    assert!(
+                        matches!(at[..], [x] if (x - want).abs() < 1e-9),
+                        "{want}: {out:?}"
+                    );
+                }
             }
         }
     }

@@ -433,7 +433,8 @@ pub fn weld_lines<T>(
 /// (SolidCraft #24025). `corners` holds each vertex with that tolerance, `edges` each piece's
 /// edge tolerance. Two lines meet between their ends, at a point within both edge tolerances and
 /// the vertex's: no line moves further than its own edge's. `false` where such a corner cannot
-/// close so: the loop is not read.
+/// close so, or is at a vertex the loop passes twice (splitting the loop there pairs other ends):
+/// the loop is not read.
 pub fn close_admitted<T>(
     segs: &mut [(Option<VertexId>, Seg2, T)],
     corners: &[Option<(Point2, f64)>],
@@ -468,7 +469,19 @@ pub fn close_admitted<T>(
         let beyond = |s: &Seg2, end: Point2, tol: f64| {
             matches!(s, Seg2::Line { .. }) && end.distance(vertex) > tol
         };
-        if p == q || !(beyond(&prev, p, read_i) || beyond(&next, q, read_j)) {
+        if !(beyond(&prev, p, read_i) || beyond(&next, q, read_j)) {
+            continue;
+        }
+        // the split at a repeated vertex joins these ends to others, never checked here
+        if corners
+            .iter()
+            .filter(|c| **c == corners.get(j).copied().flatten())
+            .count()
+            > 1
+        {
+            return false;
+        }
+        if p == q {
             continue;
         }
         let (Seg2::Line { a, .. }, Seg2::Line { b, .. }) = (prev, next) else {

@@ -1689,7 +1689,7 @@ fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
     ));
     // an arc starting 8e-6 past the vertex, the line ending 2.5e-5 short of it
     let arc = Seg2::Arc {
-        center: p(10.0 + 8e-6, 5.0),
+        center: p(10.0 + 3.3e-5, 5.0),
         radius: 5.0,
         start: -FRAC_PI_2,
         sweep: PI,
@@ -1703,6 +1703,18 @@ fn an_admitted_line_end_closes_within_its_tolerance_or_is_refused() {
         &[1e-5; 2]
     ));
     assert_eq!(segs[0].1, line);
+    // two lobes through one vertex, 1.3e-5 either side of it: split there, neither would close
+    let (left, right) = (p(-1.3e-5, 0.0), p(1.3e-5, 0.0));
+    let side = |a, b| (None, Seg2::Line { a, b }, ());
+    let mut segs = [
+        side(p(-5.0, 5.0), left),
+        side(left, p(-5.0, -5.0)),
+        side(p(5.0, -5.0), right),
+        side(right, p(5.0, 5.0)),
+    ];
+    let vertex = Some((p(0.0, 0.0), 2.8e-5));
+    let corners = [None, vertex, None, vertex];
+    assert!(!close_admitted(&mut segs, &corners, &[1e-5; 4], &[1e-5; 4]));
 }
 
 /// A join left open because the weld would move a line further than its tolerance does not

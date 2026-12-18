@@ -1,0 +1,1 @@
+boolean: a planar union closes a corner whose merged vertex lies beyond a line's edge tolerance, where it was refused (#24025)
