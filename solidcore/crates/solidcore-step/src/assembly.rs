@@ -1105,11 +1105,12 @@ impl<'t> Assembly<'t> {
                 let tolerance = edge.tolerance;
                 // The samples can miss the gap's peak: on a plane, cylinder or cone its distance
                 // off the surface is also bounded over the whole edge, and a bound past what is
-                // already covered is the gap (refused below if past what a tolerance holds). Other
+                // already covered, or past what a tolerance holds with its margin (refused below),
+                // is the gap. Other
                 // surfaces keep the sampled gap.
                 let enough = gap.max(0.5 * tolerance);
                 if let Some(bound) = hull_gap_bound(label, curve, [t0, t1], [enough, MAX_TOLERANCE])
-                    && bound > 1.02 * enough
+                    && (bound > 1.02 * enough || EDGE_GAP_MARGIN * bound > MAX_TOLERANCE)
                 {
                     gap = bound;
                 }
