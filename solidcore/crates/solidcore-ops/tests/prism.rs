@@ -4021,3 +4021,146 @@ fn a_planar_union_keeps_a_gently_curved_polylines_vertices_exact() {
     );
     assert!((area(&out[1]) - 40.0).abs() < 1e-9, "got {}", area(&out[1]));
 }
+
+/// How the union of the triangle and a band of the test below must come out.
+#[derive(Clone, Copy)]
+enum BandRow {
+    /// Built: one region of the union's seven corners, exact within the area's own bound.
+    Built,
+    /// Refused because the merged corner would reach farther than the room around it.
+    MergedCorner,
+    /// Refused by the planar read: an edge is not read exactly in the plane.
+    PlanarRead,
+    /// Not exact on this kernel (known), and no worse than it was: the error of the area in
+    /// units of the band's inset, band first and triangle first.
+    Baseline(f64, f64),
+}
+
+/// A band whose corner (i, 5) lies on the base of a triangle and, for a small i, a hair from
+/// the triangle's slanted side: the triangle (0,5) (100,5) (50,25) united with the band
+/// (i,0) to (100 - i,5) is the seven-cornered outline (i,0) (100 - i,0) (100 - i,5) (100,5)
+/// (50,25) (0,5) (i,5), of area 1500 - 10 i. The corner is exactly on the base and
+/// 0.3714 i from the slanted side's line: inside the zone below i = 5.385e-5. The union must
+/// never drop the triangle or give back two regions; where it cannot build it refuses. Both
+/// operand orders, both windings of both outlines.
+fn band_union_rows() {
+    let zone = solidcore_ops::sweep::zone_tolerance().unwrap();
+    // A reference's own rounding: four units in the last place of the area 1500.
+    let reference_roundoff = 4.0 * 1500.0 * f64::EPSILON;
+    let rows: [(f64, BandRow); 13] = [
+        (1e-6, BandRow::Baseline(7.5, 10.625)),
+        (5e-6, BandRow::Baseline(7.5, 10.625)),
+        (1e-5, BandRow::PlanarRead),
+        (2e-5, BandRow::MergedCorner),
+        (2.5e-5, BandRow::MergedCorner),
+        (3e-5, BandRow::PlanarRead),
+        (4.5e-5, BandRow::PlanarRead),
+        (5e-5, BandRow::PlanarRead),
+        (5.3e-5, BandRow::PlanarRead),
+        (5.38e-5, BandRow::PlanarRead),
+        (5.39e-5, BandRow::Built),
+        (6e-5, BandRow::Built),
+        (1e-4, BandRow::Built),
+    ];
+    let mut ran = 0;
+    for (i, row) in rows {
+        let exact = 1500.0 - 10.0 * i;
+        for reversed in [false, true] {
+            let mut triangle = vec![v(0.0, 5.0), v(100.0, 5.0), v(50.0, 25.0)];
+            let mut band = vec![v(i, 0.0), v(100.0 - i, 0.0), v(100.0 - i, 5.0), v(i, 5.0)];
+            if reversed {
+                triangle.reverse();
+                band.reverse();
+            }
+            let regions = [
+                Region2 {
+                    outer: Loop2::polygon(&triangle),
+                    holes: vec![],
+                },
+                Region2 {
+                    outer: Loop2::polygon(&band),
+                    holes: vec![],
+                },
+            ];
+            for band_first in [true, false] {
+                let (a, b) = if band_first {
+                    (&regions[1], &regions[0])
+                } else {
+                    (&regions[0], &regions[1])
+                };
+                let out = planar_regions_boolean(
+                    std::slice::from_ref(a),
+                    std::slice::from_ref(b),
+                    BooleanOp::Union,
+                    1e-7,
+                );
+                let what = format!("i {i:e}, reversed {reversed}, band first {band_first}");
+                ran += 1;
+                match (row, out) {
+                    (BandRow::Built, Ok(out)) => {
+                        assert_eq!(out.len(), 1, "{what}: {out:?}");
+                        assert!(out[0].holes.is_empty(), "{what}: {out:?}");
+                        let a = region_area(&out[0]).unwrap();
+                        assert!(
+                            (a.value - exact).abs() <= a.bound + reference_roundoff,
+                            "{what}: area {} exact {exact} bound {}",
+                            a.value,
+                            a.bound
+                        );
+                        // The boundary is the union's seven corners, each result corner
+                        // within the zone of its own and no corner used twice.
+                        let want = [
+                            v(i, 0.0),
+                            v(100.0 - i, 0.0),
+                            v(100.0 - i, 5.0),
+                            v(100.0, 5.0),
+                            v(50.0, 25.0),
+                            v(0.0, 5.0),
+                            v(i, 5.0),
+                        ];
+                        let segs = &out[0].outer.segs;
+                        assert_eq!(segs.len(), want.len(), "{what}: {out:?}");
+                        assert!(
+                            segs.iter().all(|s| matches!(s, Seg2::Line { .. })),
+                            "{what}: {out:?}"
+                        );
+                        let mut used = [false; 7];
+                        for s in segs {
+                            let p = start(s);
+                            let hit = want
+                                .iter()
+                                .zip(used.iter_mut())
+                                .find(|(w, u)| !**u && dist(p, **w) <= zone);
+                            assert!(hit.is_some(), "{what}: corner {p:?} in {out:?}");
+                            if let Some((_, u)) = hit {
+                                *u = true;
+                            }
+                        }
+                    }
+                    (BandRow::MergedCorner, Err(_)) => {}
+                    (BandRow::PlanarRead, Err(Error::Unsupported(why))) => {
+                        assert_eq!(why, "an edge not read exactly in the plane", "{what}");
+                    }
+                    (BandRow::Baseline(first, second), Ok(out)) => {
+                        assert_eq!(out.len(), 1, "{what}: {out:?}");
+                        let a = region_area(&out[0]).unwrap();
+                        let worst = if band_first { first } else { second } * i;
+                        assert!(
+                            (a.value - exact).abs() <= worst + a.bound + reference_roundoff,
+                            "{what}: area {} exact {exact} worst {worst}",
+                            a.value
+                        );
+                    }
+                    (_, out) => panic!("{what}: {out:?}"),
+                }
+            }
+        }
+    }
+    assert_eq!(ran, 52);
+}
+
+#[test]
+fn a_band_corner_on_a_triangle_base_a_hair_from_its_slant_keeps_the_triangle() {
+    all_fixes();
+    band_union_rows();
+}
