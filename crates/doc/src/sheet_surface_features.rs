@@ -933,7 +933,18 @@ impl SurfaceSheet {
                 let flat = dev.panels.get(index)?.as_ref()?;
                 let (at, place) = (dev.placements.get(index).copied().flatten()?, folded.places.get(index).copied().flatten()?);
                 let frame = crate::sheet_surface_cuts::lift(&place, &at.inverse());
-                let outline = outline_box(&flat.region.outer)?;
+                // What `corner_panel_parts` boxes for a panel is its `Piece::Panel` pieces (the outline
+                // less trims and cuts, so inside the outline) and its `Piece::Tab` pieces (what a cut
+                // leaves of a bend joined to one panel only, which `sheet_surface::pieces` gives to a
+                // panel of that bend: lying in the bend's zone, beside the outline and not in it, a
+                // tab reaching past it as far as the zone does). `Piece::Zone` pieces are not boxed
+                // at all, and nothing else adds material. So the box holds the outline and the zone
+                // of every bend at the panel; a cut only takes from a zone, never adds to it.
+                let outline = dev
+                    .zones
+                    .iter()
+                    .filter(|zone| zone.panels.contains(&index))
+                    .try_fold(outline_box(&flat.region.outer)?, |all, zone| Some(all.union(&outline_box(&zone.region.outer)?)))?;
                 let local = solidcraft_geom::Aabb3 {
                     min: Vec3::new(outline.min.x, outline.min.y, 0.0),
                     max: Vec3::new(outline.max.x, outline.max.y, thickness),
@@ -6241,6 +6252,57 @@ mod tests {
         let covering = sheet.add_flange_on(first, first_height, turn, 2.0, "inside", HeightFrom::Outer, true).unwrap();
         let covered = sheet.add_flange_on(second, second_height, turn, 2.0, "inside", HeightFrom::Outer, true).unwrap();
         (sheet, [covering, covered])
+    }
+
+    /// The run-through check skips the pieces when no two panels' rough boxes meet, so a rough box
+    /// must hold every piece of its panel: also a bend's piece a cut leaves joined to that panel
+    /// alone, which lies beside the panel's outline and not in it.
+    #[test]
+    fn a_panels_rough_box_holds_the_bend_pieces_that_ride_it() {
+        use crate::sheet_surface::Piece;
+
+        let (mut sheet, [covering, _]) = unequal_corner(20.0, 20.0, std::f64::consts::FRAC_PI_2);
+        let dev = sheet.develop().unwrap();
+        let zone = dev.zones.iter().find(|zone| zone.joint == covering).unwrap();
+        let middle = outline_box(&zone.region.outer).unwrap();
+        let across = (middle.min.y + middle.max.y) / 2.0;
+        // A strip across the bend's whole width and middle: each half of the bend is left joined to one panel.
+        sheet.sheet.cuts.push(solidcraft_feature_sheet_metal::Cut {
+            panel: 0,
+            region: Region2 {
+                outer: Loop2::polygon(&[
+                    Vec2::new(-10.0, across - 0.1),
+                    Vec2::new(130.0, across - 0.1),
+                    Vec2::new(130.0, across + 0.1),
+                    Vec2::new(-10.0, across + 0.1),
+                ]),
+                holes: Vec::new(),
+            },
+        });
+        let dev = sheet.develop().unwrap();
+        let tabs = crate::sheet_surface::pieces(&dev, &[], &[], &mut crate::sheet::FlatWork::new())
+            .unwrap()
+            .geometry
+            .iter()
+            .filter(|(piece, _)| matches!(piece, Piece::Tab(..)))
+            .count();
+        assert!(tabs > 0, "the cut leaves no bend piece riding a panel");
+        let boxes = sheet.corner_panel_boxes(&dev).unwrap();
+        let parts = sheet.corner_panel_parts(&dev).unwrap();
+        for (index, part) in parts.iter().enumerate() {
+            let Some(bounds) = part.as_ref().and_then(|part| part.bounds) else { continue };
+            let rough = boxes[index].expect("a planar panel has a rough box");
+            let holds = |a: f64, b: f64| a >= b - 1e-9;
+            assert!(
+                holds(bounds.min.x, rough.min.x)
+                    && holds(bounds.min.y, rough.min.y)
+                    && holds(bounds.min.z, rough.min.z)
+                    && holds(rough.max.x, bounds.max.x)
+                    && holds(rough.max.y, bounds.max.y)
+                    && holds(rough.max.z, bounds.max.z),
+                "panel {index}: the rough box {rough:?} does not hold its pieces' box {bounds:?}"
+            );
+        }
     }
 
     #[test]
