@@ -1333,11 +1333,17 @@ impl<O: ClassObject> PointClassification<O> {
 
         // When Point is classified to a Topology object - see if NewPoint values should
         // be saved: 1. save the vertex with the smallest gap, 2. save the lowest dim
-        // topology object seen, 3. ignore equal dim topology objects except vertices
+        // topology object seen, 3. ignore equal dim topology objects except vertices (not
+        // upstream: and except two distinct edges, where the one with the smaller gap is kept
+        // and a tie keeps the first)
         let mut new_point_flag = (this_class == Pc::Vertex
             && (other_class == Pc::Vertex
                 && other.object != self.object
                 && other.gap_3d < self.gap_3d))
+            || (this_class == Pc::Edge
+                && other_class == Pc::Edge
+                && other.object != self.object
+                && other.gap_3d < self.gap_3d)
             || (this_class == Pc::Edgeuse && other_class == Pc::Vertex)
             || (this_class == Pc::Edge && other_class == Pc::Vertex)
             || (this_class == Pc::Face
@@ -3041,6 +3047,34 @@ mod tests {
         edge.set_class_object(PointClassType::Edge, Some(H(ClassObjectKind::Edge, 2)));
         assert_eq!(face.combine(&edge).ok(), Some(Precedence::Other));
         assert_eq!(edge.combine(&face).ok(), Some(Precedence::This));
+    }
+
+    /// Of two distinct edges the point is classified to, the nearer one stays, in either
+    /// order; a tie, the same edge twice and a vertex keep the rules they had.
+    #[test]
+    fn combine_prefers_the_nearer_of_two_edges() {
+        let edge = |n: u32, gap: f64| {
+            let mut p = pc();
+            p.set_class_object(PointClassType::Edge, Some(H(ClassObjectKind::Edge, n)));
+            p.set_gap_3d(gap);
+            p
+        };
+        let (near, far) = (edge(1, 1e-6), edge(2, 3e-6));
+        assert_eq!(far.clone().combine(&near).ok(), Some(Precedence::Other));
+        assert_eq!(near.clone().combine(&far).ok(), Some(Precedence::This));
+        // equally near: the first stays
+        let tie = edge(3, 1e-6);
+        assert_eq!(near.clone().combine(&tie).ok(), Some(Precedence::This));
+        assert_eq!(tie.clone().combine(&near).ok(), Some(Precedence::This));
+        // the same edge again: nothing to replace
+        let same = edge(2, 0.0);
+        assert_eq!(far.clone().combine(&same).ok(), Some(Precedence::This));
+        // a vertex still wins over an edge, however near the edge
+        let mut vertex = pc();
+        vertex.set_class_object(PointClassType::Vertex, Some(H(ClassObjectKind::Vertex, 4)));
+        vertex.set_gap_3d(9e-6);
+        assert_eq!(near.clone().combine(&vertex).ok(), Some(Precedence::Other));
+        assert_eq!(vertex.clone().combine(&near).ok(), Some(Precedence::This));
     }
 
     #[test]

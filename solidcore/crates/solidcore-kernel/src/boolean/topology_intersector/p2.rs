@@ -3451,9 +3451,10 @@ fn teardown_reads_freed<O: ClassObject>(mgr: &ProtoTopologyManager<O>) -> bool {
 /// and upstream's vertex/edge classification already decides it once (splitting the
 /// operands at every T-junction of piecewise boxes refused their booleans). A vertex within
 /// that tolerance of an edge's end is that end's coincident vertex, which the vertex/vertex
-/// steps handle; a vertex near two edges
-/// takes the first in the B-rep's list. Edges whose boxes lie farther than the tolerance from
-/// the vertex are never solved ([`SpatialIndex`]).
+/// steps handle; a vertex near two edges takes the nearer, the first in the B-rep's list where
+/// they are as near, and none where it lies exactly on the inside of one of them (then the
+/// vertex is that edge's own point and the other is only near it). Edges whose boxes lie
+/// farther than the tolerance from the vertex are never solved ([`SpatialIndex`]).
 ///
 /// # Errors
 ///
@@ -3492,7 +3493,11 @@ fn split_edges_at_vertices<O: ClassObject + SolutionObject + Ord>(
         let point = brep.vertex_point(v)?;
         let v_zone = object_zone_tol_3d(k, &*brep, Some(v))?;
         let reach = xsect_tol_3d_from_zones(k, v_zone, widest);
-        let mut found = None;
+        // The nearest edge the vertex is within the tolerance of (its piece, the edge, the
+        // parameter of the drop and the distance of the vertex from the edge), and whether
+        // the vertex is exactly on the inside of some edge piece.
+        let mut found: Option<(usize, O, f64, f64)> = None;
+        let mut exact_interior = false;
         'lines: for ii in search.boxes_in_box(&Extent3d::from_points(point, point), reach) {
             let Some((subs, zone)) = pieces.get(ii) else {
                 continue;
@@ -3515,6 +3520,8 @@ fn split_edges_at_vertices<O: ClassObject + SolutionObject + Ord>(
                 if !(ends.0.distance(point) - rounding >= tol
                     && ends.1.distance(point) - rounding >= tol)
                 {
+                    found = None;
+                    exact_interior = false;
                     break 'lines;
                 }
                 let dropped =
@@ -3522,6 +3529,13 @@ fn split_edges_at_vertices<O: ClassObject + SolutionObject + Ord>(
                 // A vertex on the line to its rounding is its own drop: every curve through it
                 // meets the edge at the vertex itself, so there is no second point to decide.
                 let exact = dropped.distance <= rounding;
+                if exact
+                    && dropped.success
+                    && ivl.min() < dropped.parameter
+                    && dropped.parameter < ivl.max()
+                {
+                    exact_interior = true;
+                }
                 if dropped.success
                     && !exact
                     && dropped.distance + rounding < tol
@@ -3547,14 +3561,26 @@ fn split_edges_at_vertices<O: ClassObject + SolutionObject + Ord>(
                             .is_none_or(std::cmp::Ordering::is_lt);
                     }
                     if on_end {
+                        found = None;
+                        exact_interior = false;
                         break 'lines;
                     }
-                    found = Some((ii, e, dropped.parameter));
-                    break 'lines;
+                    // Another edge the vertex is within the tolerance of is looked for too:
+                    // the nearer edge is the one it lies on (the first in the list where
+                    // two are equally near).
+                    if found.is_none_or(|(_, _, _, gap)| dropped.distance < gap) {
+                        found = Some((ii, e, dropped.parameter, dropped.distance));
+                    }
                 }
             }
         }
-        if let Some((ii, e, t)) = found {
+        // A vertex exactly on the inside of an edge piece is that edge's own point: another
+        // edge only near it is no second place for it to be, and splitting one of them would
+        // make a vertex of it in the other's tolerance.
+        if exact_interior {
+            found = None;
+        }
+        if let Some((ii, e, t, _)) = found {
             let (a, z, nv) = brep.make_vertex_split_edge(k, edge_brep, e, t)?;
             if let Some((subs, _)) = pieces.get_mut(ii) {
                 subs.retain(|&x| x != e);
