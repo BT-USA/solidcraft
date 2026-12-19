@@ -139,11 +139,6 @@ impl SpatialIndex {
         result.sort_unstable();
         result
     }
-    /// The ordinals of the boxes left out of the tree (none, or not finite).
-    pub(crate) fn unbounded(&self) -> &[usize] {
-        &self.unbounded
-    }
-
     /// The union of `part` over the boxes of the tree, without going below a node `under`
     /// settles: the node's box is the union of the boxes under it, so it stands for all of
     /// them when `part` of each is the whole box.

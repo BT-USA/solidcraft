@@ -3849,17 +3849,31 @@ fn edge_piece_boxes<O: ClassObject + SolutionObject + Ord>(
     (!out.is_empty()).then_some(out)
 }
 
-/// The edge piece boxes of a face ([`edge_piece_boxes`]) and a tree over them.
+/// The edge piece boxes of a face ([`edge_piece_boxes`]) and, when the order they are united
+/// in cannot matter ([`clips_stay_finite`]), a tree over them.
 struct FacePieces {
     boxes: Vec<Extent3d>,
-    index: SpatialIndex,
+    index: Option<SpatialIndex>,
 }
 
 impl FacePieces {
     fn new(boxes: Vec<Extent3d>) -> Self {
-        let index = SpatialIndex::new(boxes.iter().copied().map(Some));
+        let tame = boxes.iter().all(|b| {
+            (0..3).all(|axis| b.min_at(axis) <= b.max_at(axis))
+                && clips_stay_finite(Point3::new(b.min_at(0), b.min_at(1), b.min_at(2)))
+                && clips_stay_finite(Point3::new(b.max_at(0), b.max_at(1), b.max_at(2)))
+        });
+        let index = tame.then(|| SpatialIndex::new(boxes.iter().copied().map(Some)));
         Self { boxes, index }
     }
+}
+
+/// Not upstream: whether every coordinate of `p` is small enough that the differences
+/// [`clip_to_slab`] takes between boxes' corners and a plane's origin cannot overflow. Past
+/// it a clip can be NaN, which a union keeps or drops by the order its boxes come in. A NaN
+/// coordinate is not small.
+fn clips_stay_finite(p: Point3) -> bool {
+    [p.x, p.y, p.z].iter().all(|x| x.abs() <= f64::MAX / 16.0)
 }
 
 /// Not upstream: whether two planar faces with the edge piece boxes `edges1` and `edges2`
@@ -3890,19 +3904,29 @@ fn chords_apart(
 
 /// The union of [`clip_to_slab`] over the boxes of `pieces`: a face of many edges is asked
 /// about by every face it pairs with, so a node of its tree wholly beside the slab, or
-/// wholly inside it, is settled without its boxes (#18061).
+/// wholly inside it, is settled without its boxes (#18061). Where the order of the union
+/// could matter, every box is clipped in turn.
 fn near_slab(
     k: &Kernel,
     pieces: &FacePieces,
     plane: (Point3, Point3),
     margin: f64,
 ) -> Option<Extent3d> {
-    let under = |b: &Extent3d| {
+    let clip = |b: &Extent3d| {
         k.work_counters.add_slab_box_test();
+        clip_to_slab(b, plane, margin)
+    };
+    let Some(index) = pieces.index.as_ref().filter(|_| clips_stay_finite(plane.0)) else {
+        return pieces
+            .boxes
+            .iter()
+            .filter_map(clip)
+            .reduce(|a, b| a.union(&b));
+    };
+    let under = |b: &Extent3d| {
+        k.work_counters.add_slab_node_test();
         let corners = corner_distances(b, plane);
-        if !corners.iter().all(|&(_, d)| d.is_finite()) {
-            Under::Each
-        } else if beside_slab(&corners, margin) {
+        if beside_slab(&corners, margin) {
             Under::Nothing
         } else if corners.iter().all(|&(_, d)| d.abs() <= margin) {
             Under::Whole
@@ -3910,17 +3934,7 @@ fn near_slab(
             Under::Each
         }
     };
-    let clip = |b: &Extent3d| {
-        k.work_counters.add_slab_box_test();
-        clip_to_slab(b, plane, margin)
-    };
-    let mut out = pieces.index.union_of_parts(under, clip);
-    for &i in pieces.index.unbounded() {
-        if let Some(part) = pieces.boxes.get(i).and_then(clip) {
-            out = Some(out.map_or(part, |o| o.union(&part)));
-        }
-    }
-    out
+    index.union_of_parts(under, clip)
 }
 
 /// The point and unit normal of `surface` when it is a plane with a finite normal.
@@ -4154,8 +4168,50 @@ mod tests {
             .reduce(|a, b| a.union(&b))
     }
 
-    fn corners_of(b: Option<Extent3d>) -> Option<[f64; 6]> {
-        b.map(|b| [0, 1, 2, 3, 4, 5].map(|i| if i < 3 { b.min_at(i) } else { b.max_at(i - 3) }))
+    /// The bits of a box's bounds, so that a NaN equals itself; the two zeros are one.
+    fn corners_of(b: Option<Extent3d>) -> Option<[u64; 6]> {
+        b.map(|b| {
+            [0, 1, 2, 3, 4, 5].map(|i| {
+                let x = if i < 3 { b.min_at(i) } else { b.max_at(i - 3) };
+                (x + 0.0).to_bits()
+            })
+        })
+    }
+
+    /// Across a box this wide a difference of coordinates overflows and clipping it gives a
+    /// NaN, which the union keeps or drops by the order the boxes come in.
+    #[test]
+    fn boxes_whose_clips_overflow_are_united_in_their_own_order() {
+        let mut boxes: Vec<Extent3d> = (0..40_u32)
+            .map(|i| {
+                let lo = Point3::new(f64::from(i % 5) - 2.0, f64::from(i), 0.0);
+                Extent3d::from_points(lo, lo + Point3::new(0.5, 0.5, 0.5))
+            })
+            .collect();
+        boxes.push(Extent3d::from_points(
+            Point3::new(-1e308, 20.0, 0.0),
+            Point3::new(1e308, 21.0, 1.0),
+        ));
+        let plane = (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0));
+        for _ in 0..boxes.len() {
+            boxes.rotate_left(1);
+            assert_tree_matches(&boxes, plane, 1.0);
+        }
+        // a box after a point each side of y = 0: a tree sorted by x would take it last and
+        // lose the lower bound
+        let point =
+            |x: f64, y: f64| Extent3d::from_points(Point3::new(x, y, 0.0), Point3::new(x, y, 0.0));
+        let mut boxes = vec![
+            Extent3d::from_points(Point3::new(0.1, -1e308, 0.0), Point3::new(0.1, 1e308, 0.0)),
+            point(0.0, 0.5),
+            point(0.2, -0.5),
+        ];
+        boxes.extend(std::iter::repeat_n(point(1.0, 2.0), 13));
+        assert_tree_matches(
+            &boxes,
+            (Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)),
+            1.0,
+        );
     }
 
     fn assert_tree_matches(boxes: &[Extent3d], plane: (Point3, Point3), margin: f64) {
@@ -4192,8 +4248,8 @@ mod tests {
         }
     }
 
-    /// A node whose distances overflow says nothing about the boxes under it: the far one
-    /// comes back whole, and the near one is left out.
+    /// Boxes whose distances overflow: the far one comes back whole, the near one is left
+    /// out.
     #[test]
     fn a_tree_node_whose_distances_overflow_is_asked_box_by_box() {
         let point =

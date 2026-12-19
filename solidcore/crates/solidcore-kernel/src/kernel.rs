@@ -251,7 +251,7 @@ impl Caches {
 }
 
 /// How many counters [`WorkCounters`] holds.
-const COUNTERS: usize = 84;
+const COUNTERS: usize = 85;
 
 /// Counts taken from a kernel's [`WorkCounters`] ([`WorkCounters::take_counted`]): each
 /// counter that was not zero, by its place in the struct, with its count. Kept per answer
@@ -355,6 +355,7 @@ pub struct WorkCounters {
     derived_cache_tree_builds: Cell<u64>,
     face_trim_domains: Cell<u64>,
     slab_box_tests: Cell<u64>,
+    slab_node_tests: Cell<u64>,
 }
 
 impl WorkCounters {
@@ -1048,12 +1049,19 @@ impl WorkCounters {
         self.face_trim_domains.get()
     }
 
-    /// Boxes whose distances to a plane were worked out to tell whether two planar faces on
-    /// crossing planes come near (`chords_apart`): grows about with the faces paired, not
-    /// with their number times the edges of a face they all meet (#18061).
+    /// Edge boxes clipped to the slab about a plane to tell whether two planar faces on
+    /// crossing planes come near (`chords_apart`): with [`Self::slab_node_tests`], grows
+    /// about with the faces paired, not with their number times the edges of a face they all
+    /// meet (#18061).
     #[must_use]
     pub fn slab_box_tests(&self) -> u64 {
         self.slab_box_tests.get()
+    }
+
+    /// Nodes of the trees over those edge boxes tested against such a slab.
+    #[must_use]
+    pub fn slab_node_tests(&self) -> u64 {
+        self.slab_node_tests.get()
     }
 
     /// Zeroes every count (`SmWorkCounters::Reset`).
@@ -1142,6 +1150,7 @@ impl WorkCounters {
         self.derived_cache_tree_builds.set(0);
         self.face_trim_domains.set(0);
         self.slab_box_tests.set(0);
+        self.slab_node_tests.set(0);
     }
 
     /// Counts one solve of an edge curve's tight box.
@@ -1462,10 +1471,16 @@ impl WorkCounters {
             .set(self.face_trim_domains.get().saturating_add(1));
     }
 
-    /// Counts one box measured against a slab.
+    /// Counts one edge box clipped to a slab.
     pub(crate) fn add_slab_box_test(&self) {
         self.slab_box_tests
             .set(self.slab_box_tests.get().saturating_add(1));
+    }
+
+    /// Counts one tree node tested against a slab.
+    pub(crate) fn add_slab_node_test(&self) {
+        self.slab_node_tests
+            .set(self.slab_node_tests.get().saturating_add(1));
     }
 
     /// Counts one evaluation of a mass-property iso-curve integrand.
@@ -1568,6 +1583,7 @@ impl WorkCounters {
             derived_cache_tree_builds,
             face_trim_domains,
             slab_box_tests,
+            slab_node_tests,
         } = self;
         [
             face_pairs,
@@ -1654,6 +1670,7 @@ impl WorkCounters {
             derived_cache_tree_builds,
             face_trim_domains,
             slab_box_tests,
+            slab_node_tests,
         ]
     }
 

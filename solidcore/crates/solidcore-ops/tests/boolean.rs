@@ -15866,9 +15866,12 @@ fn a_join_on_a_face_of_many_edges_does_not_measure_every_edge_for_every_face() {
         let upper = star_prism(n, 10.0, 12.0).to_record().unwrap().0;
         let (x, _) = solidcore_convert::brep::to_kernel(&mut k, &lower, true).unwrap();
         let (y, _) = solidcore_convert::brep::to_kernel(&mut k, &upper, true).unwrap();
-        let before = k.work_counters.slab_box_tests();
+        let tests = |k: &solidcore::Kernel| {
+            k.work_counters.slab_box_tests() + k.work_counters.slab_node_tests()
+        };
+        let before = tests(&k);
         solidcore::boolean::api_brep::boolean_union(&mut k, x, y).unwrap();
-        k.work_counters.slab_box_tests() - before
+        tests(&k) - before
     };
     let (small, large) = (tests_of(100), tests_of(800));
     // eight times the edges: eight times the pairs, each with a short walk down a tree of
