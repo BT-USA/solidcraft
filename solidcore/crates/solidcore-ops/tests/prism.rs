@@ -4085,3 +4085,28 @@ fn placed_faces_lap_sees_a_curve_past_its_chords() {
     let tab = rectangle(v(30.0, 0.0), v(40.0, 3.0));
     assert_eq!(lapped_flat(&wall, &tab, 0.0, 0.0), Some(true));
 }
+
+/// The gap is read where a curved edge runs, not at its control points: the same metal with the
+/// curve whole or cut in two answers alike.
+#[test]
+fn placed_faces_lap_reads_the_gap_along_a_curve_not_at_its_controls() {
+    let tab = rectangle(v(0.0, 0.0), v(40.0, 3.0));
+    // The edge reaches `from + 3.75`; the planes part past the tolerance at x = 30.
+    let wall = |from: f64| {
+        let mut wall = rectangle(v(0.0, 0.0), v(from, 3.0));
+        let edge = Seg2::Cubic {
+            p0: v(from, 0.0),
+            p1: v(from + 5.0, 1.0),
+            p2: v(from + 5.0, 2.0),
+            p3: v(from, 3.0),
+        };
+        for seg in &mut wall.outer.segs {
+            if matches!(seg, Seg2::Line { a, b } if a.x == from && b.x == from) {
+                *seg = edge;
+            }
+        }
+        wall
+    };
+    assert_eq!(lapped_flat(&wall(26.0), &tab, 5e-7, 0.0), Some(true));
+    assert_eq!(lapped_flat(&wall(27.0), &tab, 5e-7, 0.0), Some(false));
+}

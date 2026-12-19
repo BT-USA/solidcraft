@@ -136,12 +136,52 @@ pub fn planes_within(a: &PlacedFace<'_>, b: &PlacedFace<'_>, region: &Region2, t
         scale: 1.0,
     };
     let turned = |p: Vec2| Vec2::new(p.x * up.x + p.y * up.y, p.y * up.x - p.x * up.y);
-    let reach = region.outer.segs.iter().fold(Aabb2::EMPTY, |all, s| {
-        all.union(&hull(&s.mapped(turned, turn)))
-    });
-    [reach.min.x, reach.max.x]
-        .iter()
-        .all(|&x| (at_origin + steep * x).abs() <= tol)
+    if steep <= 0.0 {
+        return at_origin.abs() <= tol;
+    }
+    // Neither way does the region reach past where the gap leaves the tolerance.
+    region.outer.segs.iter().all(|s| {
+        let s = s.mapped(turned, turn);
+        !reaches_past(&s, 1.0, (tol - at_origin) / steep)
+            && !reaches_past(&s, -1.0, (tol + at_origin) / steep)
+    })
+}
+
+/// Whether any point of `s` has `sign * x` above `limit`. A curve is halved until its pieces'
+/// boxes clear the limit or an end passes it, so it is judged where it runs, not at its control
+/// points. Work that runs out counts as past.
+#[allow(
+    clippy::float_arithmetic,
+    reason = "a distance along x against a limit, with a slack for where halving stops"
+)]
+fn reaches_past(s: &Seg2, sign: f64, limit: f64) -> bool {
+    const SLACK: f64 = 1e-9;
+    let mut pieces = vec![*s];
+    for _ in 0..4096 {
+        let Some(piece) = pieces.pop() else {
+            return false;
+        };
+        let around = hull(&piece);
+        let farthest = if sign > 0.0 {
+            around.max.x
+        } else {
+            -around.min.x
+        };
+        if farthest <= limit + SLACK {
+            continue;
+        }
+        let exact = matches!(piece, Seg2::Line { .. } | Seg2::Arc { .. });
+        if exact
+            || [0.0, 1.0]
+                .iter()
+                .any(|&t| sign * piece.point_at(t).x > limit)
+        {
+            return true;
+        }
+        let (first, second) = piece.split_at(0.5);
+        pieces.extend([first, second]);
+    }
+    true
 }
 
 /// The plane to cut a planar face of unit `normal` along a straight `edge` (its start, middle and
