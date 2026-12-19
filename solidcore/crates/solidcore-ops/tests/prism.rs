@@ -13,7 +13,7 @@
 mod common;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_3, FRAC_PI_4, PI, TAU};
 
-use cad_geom::profile::Loop2Geom;
+use cad_geom::profile::{Loop2Geom, Seg2Geom};
 use cad_geom::vec_geom::Vec3Geom;
 use solidcore::math::det;
 use solidcore_ops::prism::bridge_walls;
@@ -4109,4 +4109,26 @@ fn placed_faces_lap_reads_the_gap_along_a_curve_not_at_its_controls() {
     };
     assert_eq!(lapped_flat(&wall(26.0), &tab, 5e-7, 0.0), Some(true));
     assert_eq!(lapped_flat(&wall(27.0), &tab, 5e-7, 0.0), Some(false));
+    // An end right at the limit: the curve whole and the same curve cut in two answer alike.
+    let edge = Seg2::Cubic {
+        p0: v(30.000_000_000_5, 0.0),
+        p1: v(25.0, 1.0),
+        p2: v(31.0, 2.0),
+        p3: v(26.0, 3.0),
+    };
+    let (first, second) = edge.split_at(0.5);
+    let answer = |edges: Vec<Seg2>| {
+        let mut segs = vec![Seg2::Line {
+            a: v(0.0, 0.0),
+            b: edge.point_at(0.0),
+        }];
+        segs.extend(edges);
+        for (a, b) in [(v(26.0, 3.0), v(0.0, 3.0)), (v(0.0, 3.0), v(0.0, 0.0))] {
+            segs.push(Seg2::Line { a, b });
+        }
+        let mut wall = rectangle(v(0.0, 0.0), v(1.0, 1.0));
+        wall.outer.segs = segs;
+        lapped_flat(&wall, &tab, 5e-7, 0.0)
+    };
+    assert_eq!(answer(vec![edge]), answer(vec![first, second]));
 }

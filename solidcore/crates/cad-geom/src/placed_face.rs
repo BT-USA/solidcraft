@@ -147,15 +147,18 @@ pub fn planes_within(a: &PlacedFace<'_>, b: &PlacedFace<'_>, region: &Region2, t
     })
 }
 
-/// Whether any point of `s` has `sign * x` above `limit`. A curve is halved until its pieces'
-/// boxes clear the limit or an end passes it, so it is judged where it runs, not at its control
-/// points. Work that runs out counts as past.
+/// Whether any point of `s` has `sign * x` above `limit`, by more than a slack that lets halving
+/// stop. A curve is halved until its pieces' boxes clear that or an end passes it, so it is judged
+/// where it runs, not at its control points. Work that runs out counts as past.
 #[allow(
     clippy::float_arithmetic,
     reason = "a distance along x against a limit, with a slack for where halving stops"
 )]
 fn reaches_past(s: &Seg2, sign: f64, limit: f64) -> bool {
     const SLACK: f64 = 1e-9;
+    // One line for clearing a box and for passing a point, so that a curve answers alike whole
+    // or cut.
+    let limit = limit + SLACK;
     let mut pieces = vec![*s];
     for _ in 0..4096 {
         let Some(piece) = pieces.pop() else {
@@ -167,7 +170,7 @@ fn reaches_past(s: &Seg2, sign: f64, limit: f64) -> bool {
         } else {
             -around.min.x
         };
-        if farthest <= limit + SLACK {
+        if farthest <= limit {
             continue;
         }
         let exact = matches!(piece, Seg2::Line { .. } | Seg2::Arc { .. });
