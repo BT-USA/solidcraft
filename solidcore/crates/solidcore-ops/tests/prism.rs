@@ -4246,3 +4246,164 @@ fn a_merged_corner_refused_while_building_an_operand_is_named_with_the_kernels_c
     );
     named(&out, "two holes");
 }
+
+/// A band standing on the base of a triangle, its corner a hair from the triangle's own, is
+/// united with it: the triangle's base corner within the zone of the band's merges into the
+/// band's, and the straight side that ended at it now ends at the band's corner. The area
+/// then differs from the exact union by the sliver between the side and its new end: half the
+/// corner's move times the triangle's height, never more than that move times the side's
+/// length (the bound of the merge: a merged corner moves by at most the band's inset `i`).
+/// Both orders and all four windings are tried. One build is still refused, by name: the band
+/// sharing the triangle's left corner and the triangle wound clockwise (the same pair built
+/// with the triangle wound anticlockwise; the kernel's merge depends on the loop's start).
+#[test]
+fn a_merged_base_corner_costs_its_sliver_of_area_and_no_more() {
+    all_fixes();
+    let (mut built, mut refused) = (0, 0);
+    // (height of the apex, the band's inset i, whether the band's left corner is the triangle's)
+    for (height, i, shares_left) in [
+        (8.0, 2.5e-5, false),
+        (8.0, 5.39e-5, false),
+        (20.0, 2.5e-5, true),
+    ] {
+        let left = if shares_left { 0.0 } else { i };
+        // the band's top is the triangle's base, so the two only touch: the union's area is
+        // the sum of theirs
+        let exact = 5.0 * (100.0 - i - left) + 50.0 * height;
+        // the slanted sides run from the base's ends to the apex (50, 5 + height); a corner
+        // that is merged loses the sliver of half its move times the height
+        let side = 50.0_f64.hypot(height);
+        let corners = if shares_left { 1.0 } else { 2.0 };
+        let bound = corners * i * side;
+        let sliver = corners * 0.5 * i * height;
+        for (turn_triangle, turn_band) in
+            [(false, false), (true, true), (true, false), (false, true)]
+        {
+            let mut triangle = vec![v(0.0, 5.0), v(100.0, 5.0), v(50.0, 5.0 + height)];
+            let mut band = vec![
+                v(left, 0.0),
+                v(100.0 - i, 0.0),
+                v(100.0 - i, 5.0),
+                v(left, 5.0),
+            ];
+            if turn_triangle {
+                triangle.reverse();
+            }
+            if turn_band {
+                band.reverse();
+            }
+            let region = |outer: &[Vec2]| Region2 {
+                outer: Loop2::polygon(outer),
+                holes: vec![],
+            };
+            let (triangle, band) = (region(&triangle), region(&band));
+            for (a, b) in [(&triangle, &band), (&band, &triangle)] {
+                let what = format!(
+                    "height {height}, i {i:e}, triangle turned {turn_triangle}, band turned {turn_band}"
+                );
+                let out = planar_regions_boolean(
+                    std::slice::from_ref(a),
+                    std::slice::from_ref(b),
+                    BooleanOp::Union,
+                    1e-7,
+                );
+                if shares_left && turn_triangle {
+                    assert!(
+                        matches!(out, Err(Error::MergedVertexReaches { .. })),
+                        "{what}: {out:?}"
+                    );
+                    refused += 1;
+                    continue;
+                }
+                let out = out.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_eq!(out.len(), 1, "{what}: {out:?}");
+                assert!(out[0].holes.is_empty(), "{what}: {out:?}");
+                let got = region_area(&out[0]).unwrap();
+                let error = got.value - exact;
+                assert!(
+                    error.abs() <= bound + got.bound,
+                    "{what}: area {} exact {exact} bound {bound}",
+                    got.value
+                );
+                // and in fact no more than the slivers of the merged corners
+                assert!(
+                    error.abs() <= sliver * 1.01 + 1e-5,
+                    "{what}: area {} exact {exact} slivers {sliver}",
+                    got.value
+                );
+                built += 1;
+            }
+        }
+    }
+    assert_eq!((built, refused), (20, 4));
+}
+
+/// Two regions that only touch have no common area, so their intersection is the empty answer,
+/// also where the planar boolean cannot build the merged corner of the touching edge and
+/// refuses the same two regions united: the band (i,0) to (100 - i,5) stands on the base of the
+/// triangle (0,5) (100,5) (50,25) and shares only that edge with it, whichever way each is
+/// wound, whichever is first, with the band's corner on the triangle's own corner or a hair
+/// from it, and with the pair among the holes of a plate or in one operand of the other's.
+#[test]
+fn an_intersection_of_regions_that_only_touch_is_empty_not_refused() {
+    all_fixes();
+    let region = |p: &[Vec2]| Region2 {
+        outer: Loop2::polygon(p),
+        holes: vec![],
+    };
+    let mut ran = 0;
+    for i in [2e-5, 2.5e-5] {
+        // the band's left corner a hair in from the triangle's, on it, and its right corner
+        // on the triangle's while the left is a hair in
+        for (left, right) in [(i, 100.0 - i), (0.0, 100.0 - i), (i, 100.0)] {
+            for reversed in [false, true] {
+                let mut triangle = vec![v(0.0, 5.0), v(100.0, 5.0), v(50.0, 25.0)];
+                let mut band = vec![v(left, 0.0), v(right, 0.0), v(right, 5.0), v(left, 5.0)];
+                if reversed {
+                    triangle.reverse();
+                    band.reverse();
+                }
+                let (triangle, band) = (region(&triangle), region(&band));
+                for (a, b) in [(&triangle, &band), (&band, &triangle)] {
+                    let out = planar_regions_boolean(
+                        std::slice::from_ref(a),
+                        std::slice::from_ref(b),
+                        BooleanOp::Intersect,
+                        1e-7,
+                    );
+                    let what = format!("i {i:e}, band {left:e}..{right:e}, reversed {reversed}");
+                    assert!(out.as_ref().is_ok_and(Vec::is_empty), "{what}: {out:?}");
+                    ran += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(ran, 24);
+    // the refused union inside one operand: the other operand is far away, so the answer is
+    // empty whatever the first operand's united outline is
+    let i = 2.5e-5;
+    let triangle = region(&[v(0.0, 5.0), v(100.0, 5.0), v(50.0, 25.0)]);
+    let band = region(&[v(i, 0.0), v(100.0 - i, 0.0), v(100.0 - i, 5.0), v(i, 5.0)]);
+    let far_square = region(&[v(300.0, 0.0), v(310.0, 0.0), v(310.0, 10.0), v(300.0, 10.0)]);
+    let out = planar_regions_boolean(
+        &[triangle.clone(), band.clone()],
+        std::slice::from_ref(&far_square),
+        BooleanOp::Intersect,
+        1e-7,
+    );
+    assert!(out.as_ref().is_ok_and(Vec::is_empty), "{out:?}");
+    // a pair that does share area is still refused where it is refused: the triangle's
+    // overlap with a band reaching a unit above its base
+    let overlapping = region(&[v(i, 0.0), v(100.0 - i, 0.0), v(100.0 - i, 6.0), v(i, 6.0)]);
+    let out = planar_regions_boolean(
+        std::slice::from_ref(&triangle),
+        std::slice::from_ref(&overlapping),
+        BooleanOp::Intersect,
+        1e-7,
+    );
+    match out {
+        Ok(regions) => assert!(!regions.is_empty(), "the overlap is lost"),
+        Err(Error::MergedVertexReaches { .. }) => {}
+        other => panic!("{other:?}"),
+    }
+}

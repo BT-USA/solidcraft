@@ -595,7 +595,17 @@ fn planar_regions_boolean_impl(
         )?;
         Ok(Out(Ok((read.regions, r.sources))))
     })?;
-    let (regions, sources) = out.0?;
+    let (regions, sources) = match out.0 {
+        // Where the corner of two touching edges cannot be merged, an intersection of regions
+        // none of which shares area with another across the two operands has no area either:
+        // the exact answer is empty, and it is returned and not the refusal (not upstream).
+        Err(Error::MergedVertexReaches { .. })
+            if op == BooleanOp::Intersect && kp::regions_share_no_area(&ka, &kb, tolerance) =>
+        {
+            return Ok(Vec::new());
+        }
+        other => other?,
+    };
     let mut remaining = sheet::READ_WORK;
     let mut origins = |(edge, whole): (EdgeId, bool)| -> Option<Vec<InputBoundary>> {
         let certificate = sources.as_ref()?.get(&edge)?.as_ref()?;

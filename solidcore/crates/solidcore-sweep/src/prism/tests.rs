@@ -5025,6 +5025,69 @@ fn regions_overlap_only_where_they_share_area() {
     assert_eq!(regions_overlap(&sq, &inner, 0.0), None);
 }
 
+/// A triangle standing on the top of a band, a hair short of its corner, shares no area with it,
+/// whichever way round either is wound (the set check winds them): the boundaries part at the
+/// corner within a few `eps`, too short a stretch to hold a point of one clear beside a run of
+/// the other.
+#[test]
+fn regions_that_part_a_hair_from_a_shared_corner_share_no_area() {
+    use super::profile::{regions_overlap, regions_share_no_area};
+    let eps = 1e-7;
+    let inset = 2e-5;
+    let triangle = |turned: bool| {
+        let mut corners = vec![p(0.0, 5.0), p(100.0, 5.0), p(50.0, 25.0)];
+        if turned {
+            corners.reverse();
+        }
+        Region2 {
+            outer: polygon(&corners),
+            holes: vec![],
+        }
+    };
+    let band = |turned: bool| {
+        let mut corners = vec![
+            p(0.0, 0.0),
+            p(100.0 - inset, 0.0),
+            p(100.0 - inset, 5.0),
+            p(0.0, 5.0),
+        ];
+        if turned {
+            corners.reverse();
+        }
+        Region2 {
+            outer: polygon(&corners),
+            holes: vec![],
+        }
+    };
+    for (turn_triangle, turn_band) in [(false, false), (true, true), (true, false), (false, true)] {
+        let (t, b) = (triangle(turn_triangle), band(turn_band));
+        // the pair check reads loops wound the way regions are (outer anticlockwise); the set
+        // check winds them first
+        if !turn_triangle && !turn_band {
+            assert_eq!(regions_overlap(&t, &b, eps), Some(false));
+            assert_eq!(regions_overlap(&b, &t, eps), Some(false));
+        }
+        assert!(regions_share_no_area(
+            std::slice::from_ref(&t),
+            std::slice::from_ref(&b),
+            eps
+        ));
+        assert!(regions_share_no_area(&[b], &[t], eps));
+    }
+    // a band reaching up into the triangle does share area, whichever way round
+    let reaching = Region2 {
+        outer: polygon(&[p(0.0, 0.0), p(99.0, 0.0), p(99.0, 6.0), p(0.0, 6.0)]),
+        holes: vec![],
+    };
+    for turned in [false, true] {
+        assert!(!regions_share_no_area(
+            &[triangle(turned)],
+            std::slice::from_ref(&reaching),
+            eps
+        ));
+    }
+}
+
 /// A boundary running along the other one is kept whole, not halved down to `eps`: two equal
 /// squares give one near chord per edge, two squares sharing an edge a few (the shared edge and
 /// a short piece at each corner where the boundaries part), so the pair check stays small.

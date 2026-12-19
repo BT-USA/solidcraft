@@ -1529,7 +1529,10 @@ pub fn regions_overlap(a: &Region2, b: &Region2, eps: f64) -> Option<bool> {
             let at = |q: Point2| (q.x - pa.0.x) * u.x + (q.y - pa.0.y) * u.y;
             let (s, e) = (at(pb.0), at(pb.1));
             let (from, to) = (e.min(s).max(0.0), e.max(s).min(la));
-            if to - from <= 0.25 * la.min(lb) {
+            // (not upstream: nor a stretch within `4 eps`, as at a corner where an edge leaves
+            // another at an angle: the point `2 eps` inside would stand beside the corner and
+            // not beside a run, so it shows nothing of the area the two share)
+            if to - from <= (0.25 * la.min(lb)).max(4.0 * eps) {
                 return false;
             }
             let t = 0.5 * (from + to);
@@ -1552,6 +1555,42 @@ pub fn regions_overlap(a: &Region2, b: &Region2, eps: f64) -> Option<bool> {
     } else {
         Some(false)
     }
+}
+
+/// Whether no region of `a` shares area with any region of `b`, each region read as one wound
+/// its outer loop counter-clockwise and its holes clockwise whichever way it was given
+/// ([`regions_overlap`] at `eps`, decided for every pair): what the two have in common is
+/// empty, the regions only touching or lying apart. `false` where a pair is not decided or a
+/// loop's sense is not.
+#[must_use]
+pub fn regions_share_no_area(a: &[Region2], b: &[Region2], eps: f64) -> bool {
+    // a loop that runs the other way than the sense it should have is reversed
+    let wound = |r: &Region2| -> Option<Region2> {
+        let toward = |lp: &Loop2, counter: bool| -> Option<Loop2> {
+            let positive = lp.signed_area().ok()?.sign()?;
+            Some(if positive == counter {
+                lp.clone()
+            } else {
+                lp.reversed()
+            })
+        };
+        Some(Region2 {
+            outer: toward(&r.outer, true)?,
+            holes: r
+                .holes
+                .iter()
+                .map(|h| toward(h, false))
+                .collect::<Option<Vec<_>>>()?,
+        })
+    };
+    let (Some(a), Some(b)) = (
+        a.iter().map(wound).collect::<Option<Vec<_>>>(),
+        b.iter().map(wound).collect::<Option<Vec<_>>>(),
+    ) else {
+        return false;
+    };
+    a.iter()
+        .all(|x| b.iter().all(|y| regions_overlap(x, y, eps) == Some(false)))
 }
 
 /// Whether a section drawn on the frame `start` and the same section drawn on the frame `end`
