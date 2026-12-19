@@ -70,7 +70,7 @@ fn gap_passes_exceeded(passes: usize) -> bool {
 /// hundredth of the tolerance the bound is held to).
 const CHORD_BOUND_FLOOR: f64 = 1.0e-2;
 
-fn null(reason: &'static str) -> SolidError {
+pub(super) fn null(reason: &'static str) -> SolidError {
     SolidError::invalid_input(OP, reason)
 }
 
@@ -99,13 +99,13 @@ fn required_mate(b: &Brep, u: EdgeuseId) -> Result<EdgeuseId> {
 }
 
 /// The vertex of an edge use's vertex use (`GetVertexuse()->GetVertex()`).
-fn edgeuse_vertex(b: &Brep, u: EdgeuseId) -> Result<VertexId> {
+pub(super) fn edgeuse_vertex(b: &Brep, u: EdgeuseId) -> Result<VertexId> {
     let vu = eu::vertexuse(b, u)?.ok_or_else(|| null("edge use without vertex use"))?;
     vertexuse::vertex(b, vu)?.ok_or_else(|| null("vertex use without vertex"))
 }
 
 /// `pEU->NormalizedEvaluate(t, FALSE, rPoint)`.
-fn point_at(k: &Kernel, b: &mut Brep, u: EdgeuseId, t: f64) -> Result<Point3> {
+pub(super) fn point_at(k: &Kernel, b: &mut Brep, u: EdgeuseId, t: f64) -> Result<Point3> {
     Ok(eu3::normalized_evaluate(k, b, u, t, false, false, true)?.point)
 }
 
@@ -355,6 +355,8 @@ impl OffsetExecutive {
         let mut segments: Vec<GapSegment> = Vec::new();
         // (WR-657) the corners whose offset planes no longer meet in one point
         self.split_corner_vertices(kernel, original, b, approx_tol, notifications)?;
+        // a strip the offset turned inside out (a hole biting into a pad's side wall)
+        self.find_turned_strips(kernel, original, b)?;
         // (fork ccbf77a) each edge that closed to a point: its offset face, and the original
         // edge and the original face across it
         let mut closed_edges: Vec<(FaceId, Option<(EdgeId, FaceId)>)> = Vec::new();
@@ -395,6 +397,21 @@ impl OffsetExecutive {
         }
         if !closed_edges.is_empty() {
             self.remove_closed_faces(kernel, original, b, &closed_edges, notifications)?;
+            if !self.turned_sources.is_empty() {
+                // the faces around the removed hole have open edges: delete them, then close
+                // the gaps they left
+                self.delete_open_edges(kernel, b, notifications)?;
+                let mut again: Vec<(FaceId, Option<(EdgeId, FaceId)>)> = Vec::new();
+                self.close_gaps_of_faces(
+                    kernel,
+                    original,
+                    b,
+                    approx_tol,
+                    notifications,
+                    &mut again,
+                    &mut segments,
+                )?;
+            }
         }
         let faces = bp1::faces(b, None)?;
         segments.retain(|s| faces.contains(&s.face));
@@ -824,7 +841,7 @@ impl OffsetExecutive {
     /// that did not close to nothing and across from none that did; those of
     /// `IsDegenerate` and the face queries.
     fn closed_faces(
-        &self,
+        &mut self,
         kernel: &Kernel,
         original: &Brep,
         b: &mut Brep,
@@ -848,6 +865,38 @@ impl OffsetExecutive {
             for fu in self.faceuse_to_faces.firsts(face) {
                 if let Some(orig) = eu::faceuse_face(original, fu)? {
                     gone_orig.insert(orig);
+                }
+            }
+        }
+        // the offset faces across a closed edge whose source strip turned inside out are gone
+        // too, and so are the faces of the surviving section inside the hole that bit it; a
+        // hole that is not found uniquely is refused before anything is deleted
+        let across = self.turned_faces_across(original, b, closed_edges, &gone)?;
+        let strips: Vec<FaceId> = gone_list
+            .iter()
+            .copied()
+            .chain(across.iter().map(|a| a.0))
+            .collect();
+        let Some(caps) = self.turned_hole_caps(kernel, original, b, &strips)? else {
+            let face = strips
+                .first()
+                .copied()
+                .or_else(|| closed_edges.first().map(|c| c.0));
+            return Err(match face {
+                Some(f) => self.edge_vanishes(original, f, None),
+                None => null("turned strip without a hole circle"),
+            });
+        };
+        // with no hole beside the strips they were not turned by one: they close as before
+        if !self.turned_sources.is_empty() {
+            for (face, across_orig) in across {
+                gone.insert(face);
+                gone_list.push(face);
+                gone_orig.insert(across_orig);
+            }
+            for cap in caps {
+                if gone.insert(cap) {
+                    gone_list.push(cap);
                 }
             }
         }
@@ -1053,8 +1102,9 @@ impl OffsetExecutive {
             original_vertex,
             pinched,
         } = gap;
-        let close_edges =
-            self.operation() == OffsetOperation::LocalOperation || self.recharted_shell_triangles;
+        let close_edges = self.operation() == OffsetOperation::LocalOperation
+            || self.recharted_shell_triangles
+            || !self.turned_sources.is_empty();
         let e = eu::edge(b, u)?.ok_or_else(|| null("edge use without edge"))?;
         let surface = b
             .face(f)?
@@ -1396,7 +1446,7 @@ impl OffsetExecutive {
             Extent1d::from_min_max(ivl.min(), at)
         };
         if keep.length() <= EFF_ZERO * (1.0 + ivl.max_dimension()) {
-            if self.recharted_shell_triangles {
+            if self.recharted_shell_triangles || !self.turned_sources.is_empty() {
                 let at_start = edgeuse_vertex(b, other)? == v;
                 if self.squeeze_closed_edge(
                     kernel,
@@ -1725,7 +1775,9 @@ impl OffsetExecutive {
             let orig_face = eu::face(original, *orig_eu)?;
             let adjacent = edge::faces(original, orig_edge, None)?;
             if self.operation() != OffsetOperation::LocalOperation
-                && !adjacent.iter().any(|f| self.shell_faces().contains(f))
+                && !adjacent
+                    .iter()
+                    .any(|f| self.shell_faces().contains(f) || self.turned_sources.contains(f))
             {
                 return Ok(false);
             }
@@ -4389,7 +4441,7 @@ impl OffsetExecutive {
 }
 
 /// `pEdge->SetCurve(pCurve, TRUE); pCurve->SetOwner(pEdge)` on the offset B-rep.
-fn set_edge_curve(
+pub(super) fn set_edge_curve(
     kernel: &mut Kernel,
     b: &mut Brep,
     e: EdgeId,

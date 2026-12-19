@@ -380,6 +380,11 @@ pub struct OffsetExecutive {
     /// a local operation keeps whole, the walls of both sides meeting the face's new surface at
     /// one point (`split_moved_face_pinches`); each offset edge ends there at the vertex's drop.
     pub(super) kept_pinches: BTreeSet<VertexId>,
+    /// The source faces whose offset strip turned inside out (a hole bites into a pad's side
+    /// wall and leaves a strip narrower than twice the wall), found by `find_turned_strips`.
+    pub(super) turned_sources: BTreeSet<FaceId>,
+    /// The hole those strips bite into, named by `turned_hole_caps`.
+    pub(super) turned_hole: Option<super::turned_strip::TurnedHole>,
     /// The faces of a local operation and the surfaces replacing theirs, in step (the
     /// part of `SmLocalOperationGeometryCreation` the executive reads: `m_vFaces`,
     /// `m_vSurfaces`).
@@ -470,6 +475,8 @@ impl OffsetExecutive {
             open_lens_rings: Vec::new(),
             open_lens_steps: Vec::new(),
             kept_pinches: BTreeSet::new(),
+            turned_sources: BTreeSet::new(),
+            turned_hole: None,
             local_faces: Vec::new(),
             local_surfaces: Vec::new(),
             crossing_witness_steps: super::p2::CROSSING_WITNESS_STEPS,
