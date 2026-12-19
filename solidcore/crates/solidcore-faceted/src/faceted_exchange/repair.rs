@@ -506,13 +506,7 @@ fn attempt(
         out.sort_unstable();
         return Ok(Attempt::Lost(out));
     }
-    // Where the surface may touch itself and be kept so: the edges crowded as given, never one
-    // the weld or a later merge makes.
-    let own: BTreeSet<(u32, u32)> = edge_uses(&exact)
-        .into_iter()
-        .filter(|(_, uses)| *uses > 2)
-        .map(|((a, b), _)| key(welded(a), welded(b)))
-        .collect();
+    let own = own_pinches(&exact, &welded);
     // The facets as given, over the welded corners: step 7 keeps the way a nested shell was
     // given, whatever the passes split, merge or drop.
     let given_turn = tris.clone();
@@ -638,6 +632,32 @@ fn attempt(
     };
     report.triangles_after = mesh.triangles.len();
     Ok(Attempt::Done(Repaired { mesh, report }, Box::new(given)))
+}
+
+/// Where the surface may touch itself and be kept so, as edges over the welded corners: an edge
+/// crowded as given, and the only edge as given that the weld put there. So one the weld makes
+/// of two walls is none, however often a facet of either is given.
+fn own_pinches(exact: &[Tri], welded: &dyn Fn(u32) -> u32) -> BTreeSet<(u32, u32)> {
+    let mut kept: Vec<Tri> = exact
+        .iter()
+        .copied()
+        .filter(|t| {
+            let [a, b, c] = t.map(welded);
+            a != b && b != c && c != a
+        })
+        .collect();
+    drop_doubles(&mut kept);
+    // Each welded edge: how many edges as given make it, and whether one of them is crowded.
+    let mut made: BTreeMap<(u32, u32), (u32, bool)> = BTreeMap::new();
+    for ((a, b), uses) in edge_uses(&kept) {
+        let edge = made.entry(key(welded(a), welded(b))).or_default();
+        edge.0 += 1;
+        edge.1 |= uses > 2;
+    }
+    made.into_iter()
+        .filter(|(_, (given, crowded))| *given == 1 && *crowded)
+        .map(|(edge, _)| edge)
+        .collect()
 }
 
 /// Steps 1 (after the weld) to 6 of the repair, once, on `tris` over `points`; the report adds

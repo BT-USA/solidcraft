@@ -5415,11 +5415,27 @@ fn an_edge_the_weld_makes_is_not_kept_as_one_the_surface_touches_itself_along() 
     let r = repair(&points, &triangles, NEVER).unwrap();
     assert!(r.report.closed(), "{:?}", r.report);
     assert_eq!(r.report.pinched_edges, 0, "{:?}", r.report);
+    // Nor does a facet given twice, or all but twice, make the weld's edge the surface's own.
+    let (mut points, mut triangles) = waisted(0.0005);
+    points.push([4.0, 1.0, 1.0001]);
+    for (again, extra) in [[3, 14, 13], [3, 20, 13]].into_iter().enumerate() {
+        triangles.push(extra);
+        let r = repair(&points, &triangles, NEVER).unwrap();
+        assert!(r.report.closed(), "{again}: {:?}", r.report);
+        assert_eq!(r.report.pinched_edges, 0, "{again}: {:?}", r.report);
+        triangles.pop();
+    }
     // A waist wider than the weld's reach is not touched.
     let (points, triangles) = waisted(0.002);
     let r = repair(&points, &triangles, NEVER).unwrap();
     assert!(r.report.closed(), "{:?}", r.report);
     assert_eq!(r.mesh.triangles.len(), triangles.len(), "{:?}", r.report);
+    // A waist of no width is a touch the surface has as given: it is kept at its own volume and
+    // reported, not cut into a solid of another one.
+    let (points, triangles) = waisted(0.0);
+    let r = repair(&points, &triangles, NEVER).unwrap();
+    assert!(r.report.shells_sharing_edges, "{:?}", r.report);
+    assert!((volume(&r.mesh.positions, &r.mesh.triangles) - 12.0).abs() < 1e-9);
 }
 
 #[test]
