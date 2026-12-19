@@ -99,7 +99,8 @@ impl TurnedHole {
         {
             return Ok(false);
         }
-        let Ok(reference) = self.arc_like(curve, start, end) else {
+        // the reference is the hole's own circle, not the circle through the curve's start
+        let Ok(reference) = self.arc_like(curve, start, end, self.radius) else {
             return Ok(false);
         };
         let ref_ivl = reference.natural_interval();
@@ -113,12 +114,14 @@ impl TurnedHole {
         )
     }
 
-    /// The arc of the hole's circle from `p` to `q` that runs the same way round as `old`.
+    /// The arc about the hole's axis, of the given radius, from `p` to `q` (by their angles)
+    /// that runs the same way round as `old`.
     pub(super) fn arc_like(
         &self,
         old: &BSplineCurve,
         p: Point3,
         q: Point3,
+        radius: f64,
     ) -> Result<BSplineCurve> {
         let ivl = old.natural_interval();
         let (os, om, oe) = (
@@ -154,7 +157,7 @@ impl TurnedHole {
         BSplineCurve::create_circle_segment(
             3,
             &Axis2Placement::new(c, fx, fy),
-            (p - c).length(),
+            radius,
             0.0,
             sweep.to_degrees(),
             NurbCircleParam::Quadratic,
@@ -337,13 +340,8 @@ impl OffsetExecutive {
         let n = uses.len();
         let mut lines: Vec<(Point3, Vec3)> = Vec::new();
         for &u in uses {
-            let (p, q, r) = (
-                point_at(kernel, b, u, 0.3)?,
-                point_at(kernel, b, u, 0.5)?,
-                point_at(kernel, b, u, 0.7)?,
-            );
-            // the edge's own curve must be straight along its whole length, not three
-            // collinear samples of something curved
+            // the edge's own curve must be straight along its whole length, and the line is
+            // its chord, the one that was checked (not the direction of some samples of it)
             let Some(e) = eu::edge(b, u)? else {
                 return Ok(None);
             };
@@ -357,7 +355,8 @@ impl OffsetExecutive {
             if !straight {
                 return Ok(None);
             }
-            lines.push((q, r - p));
+            let (from, to) = (point_at(kernel, b, u, 0.0)?, point_at(kernel, b, u, 1.0)?);
+            lines.push((from, to - from));
         }
         let mut corners: Vec<Point3> = Vec::new();
         for i in 0..n {
@@ -948,7 +947,7 @@ impl OffsetExecutive {
             let new = if is_straight_curve(&old, hole.tol)? {
                 BSplineCurve::create_line_segment(3, p, q)?
             } else if hole.on_circle(kernel, &old)? {
-                hole.arc_like(&old, p, q)?
+                hole.arc_like(&old, p, q, (p - hole.centre_at(p)).length())?
             } else {
                 return Err(null(
                     "a moved edge is neither straight nor an arc of the hole's circle",
@@ -1012,7 +1011,8 @@ fn is_straight_curve(curve: &BSplineCurve, tol: f64) -> Result<bool> {
     for p in points {
         let d = p - start;
         let along = d.dot(dir);
-        let off = (d - dir * along).length();
+        // the distance to the segment itself, not to the line through it
+        let off = (d - dir * along.max(0.0).min(len)).length();
         if off.is_nan() || off > tol || along < furthest - tol {
             return Ok(false);
         }
@@ -1192,6 +1192,38 @@ mod tests {
         )
         .unwrap();
         assert!(!is_level_curve(&slanted, centre, axis, tol).unwrap());
+    }
+
+    /// A polyline that steps back from its start and comes round: every control point is within
+    /// the tolerance of the line through the ends, but one is 1.27 tolerances from the segment.
+    #[test]
+    fn a_point_past_an_end_is_measured_to_the_segment() {
+        let t = 1.0e-5;
+        let at = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let hook = polyline(&[at(0.0, 0.0), at(-0.9 * t, 0.9 * t), at(1.0, 0.0)]);
+        assert!(!is_straight_curve(&hook, t).unwrap());
+    }
+
+    /// A rational quadratic arc of radius 1.000008 over +-0.01 radian, its middle control point
+    /// moved out by `bump`.
+    fn rational_arc(bump: f64) -> BSplineCurve {
+        let (r, th) = (1.000_008_f64, 0.01_f64);
+        let (c, s) = (crate::math::det::cos(th), crate::math::det::sin(th));
+        let pw = [
+            CPoint::weighted(Vec3::new(r * c, -r * s, 0.0), 1.0),
+            CPoint::weighted(Vec3::new(r / c + bump, 0.0, 0.0), c),
+            CPoint::weighted(Vec3::new(r * c, r * s, 0.0), 1.0),
+        ];
+        BSplineCurve::from_data(3, 2, 5, 2, &pw, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap()
+    }
+
+    /// An arc is held to the hole's own radius, not to the circle through its start: this one
+    /// is within 4e-6 of the circle of radius 1.000008 but reaches 1.000012, 12e-6 off the hole's.
+    #[test]
+    fn an_arc_is_held_to_the_holes_radius() {
+        let (hole, kernel) = (unit_hole(), Kernel::default());
+        assert!(hole.on_circle(&kernel, &rational_arc(0.0)).unwrap());
+        assert!(!hole.on_circle(&kernel, &rational_arc(8.0e-6)).unwrap());
     }
 
     /// The hole's height range admits the tolerance, not a cutoff of its own.
