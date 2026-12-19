@@ -1596,7 +1596,7 @@ pub fn regions_overlap(a: &Region2, b: &Region2, eps: f64) -> Option<bool> {
 /// regions exactly, by the signs of exact determinants, with no band, so any sliver of area two
 /// regions share, however thin, is area they share and an edge lying along another one the
 /// opposite way only touches it. A pair with a curved edge is not decided here: `false`, as is
-/// a pair too large to decide within the work bound, and any loop whose sense is not decided.
+/// a pair of more than [`MAX_SEGMENTS`] edges, and any loop whose sense is not decided.
 #[must_use]
 pub fn regions_share_no_area(a: &[Region2], b: &[Region2]) -> bool {
     // a loop that runs the other way than the sense it should have is reversed

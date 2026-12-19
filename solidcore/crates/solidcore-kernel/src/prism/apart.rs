@@ -24,7 +24,7 @@
 //! lines closed exactly, or whose coordinates are out of the range the exact products cover, is
 //! not read here: the answer is `None`.
 
-use super::profile::{Region2, Seg2};
+use super::profile::{Region2, Seg2, MAX_SEGMENTS};
 use crate::geom::expansion::{add, orient2d_sign, scale, sign, sub, two_sum};
 use crate::math::Point2;
 use std::cmp::Ordering;
@@ -33,24 +33,27 @@ use std::cmp::Ordering;
 /// products of them, stay inside the range of the exact products.
 const MAX_COORDINATE: f64 = 1e100;
 
-/// The most visits of one region's edge in deciding a pair, each a box comparison and, where the
-/// boxes meet, a few exact determinants (about a microsecond at the most): 2^22 of them are
-/// a few seconds in the worst case, and a profile of a few hundred edges, which visits each edge
-/// of the other once per edge and once per piece, uses a small part of that. Past it the answer is
-/// not decided here, and the refusal stands as it did before the answer was asked for.
-const MAX_EDGE_VISITS: usize = 1 << 22;
-
 /// A directed edge: its start and end.
 type Edge = (Point2, Point2);
 
 /// Whether two regions of straight edges, wound as above, share no area: `Some(true)` when they
 /// share none (apart or only touching), `Some(false)` when they share some, and `None` when a
-/// loop is not read here or a determinant is out of range.
+/// loop is not read here, a determinant is out of range, or the two regions have more than
+/// [`MAX_SEGMENTS`] edges between them.
+///
+/// The work is every edge of one region against every edge of the other, and every piece the
+/// corners cut an edge into against every edge of the other, each a box comparison and, where
+/// the boxes meet, a few exact determinants. The edges are counted against [`MAX_SEGMENTS`], the
+/// number a profile's segments are already held to (and the planar boolean has checked the
+/// operands against it before it asks), so the work is bounded by the input and no limit of
+/// its own is picked here; a pair past it is not decided and the refusal stands.
 #[must_use]
 pub(super) fn straight_regions_apart(a: &Region2, b: &Region2) -> Option<bool> {
     let (p, q) = (straight_edges(a)?, straight_edges(b)?);
-    let mut budget = MAX_EDGE_VISITS;
-    Some(!(shares_from(&p, &q, &mut budget)? || shares_from(&q, &p, &mut budget)?))
+    if p.len().saturating_add(q.len()) > MAX_SEGMENTS {
+        return None;
+    }
+    Some(!(shares_from(&p, &q)? || shares_from(&q, &p)?))
 }
 
 /// The directed edges of a region's loops, or `None` where a segment is not a line, a loop does
@@ -169,12 +172,11 @@ enum Place {
 /// Whether the boundary `from` shows area shared with the region whose edges are `into`: an
 /// edge properly crossing one of theirs, or a piece of it inside that region or running the
 /// same way along its boundary. `None` where a determinant is out of range or the region's
-/// edges are not as a valid region has them, or `budget` visits of an edge of `into` are used up.
-fn shares_from(from: &[Edge], into: &[Edge], budget: &mut usize) -> Option<bool> {
+/// edges are not as a valid region has them.
+fn shares_from(from: &[Edge], into: &[Edge]) -> Option<bool> {
     for &(p, q) in from {
         let line = span(p, q);
         let mut cuts = vec![p, q];
-        *budget = budget.checked_sub(into.len())?;
         for &(u, v) in into {
             if !meet(line, span(u, v)) {
                 continue;
@@ -207,7 +209,6 @@ fn shares_from(from: &[Edge], into: &[Edge], budget: &mut usize) -> Option<bool>
         cuts.sort_by(|m, n| along(m).total_cmp(&along(n)));
         cuts.dedup();
         for (&s, &t) in cuts.iter().zip(cuts.iter().skip(1)) {
-            *budget = budget.checked_sub(into.len())?;
             match place(s, t, (p, q), into)? {
                 Place::Inside | Place::Along { same_way: true } => return Some(true),
                 Place::Outside | Place::Along { same_way: false } => {}

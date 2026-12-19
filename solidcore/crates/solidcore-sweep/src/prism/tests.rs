@@ -5247,6 +5247,33 @@ fn straight_regions_are_told_apart_exactly_edge_by_edge() {
     assert!(apart(&base, &sq(10.0, 0.0, 20.0, 10.0)));
 }
 
+/// A region of `edges` straight edges: a zigzag along the top, `x0` the left end.
+fn zigzag(edges: usize, x0: f64) -> Region2 {
+    let n = edges.saturating_sub(2);
+    let mut pts: Vec<Point2> = (0..n).map(|i| p(x0 + i as f64, (i % 2) as f64)).collect();
+    pts.push(p(x0 + n as f64, -1.0));
+    pts.push(p(x0, -1.0));
+    Region2 {
+        outer: polygon(&pts),
+        holes: vec![],
+    }
+}
+
+#[test]
+fn a_pair_of_straight_regions_past_the_segment_limit_is_not_decided() {
+    use super::profile::{regions_share_no_area, MAX_SEGMENTS};
+    // far apart, so each is told apart from the other if it is decided at all
+    let half = MAX_SEGMENTS / 2;
+    let decided = |a: usize, b: usize| {
+        let (a, b) = (zigzag(a, 0.0), zigzag(b, 1e6));
+        regions_share_no_area(std::slice::from_ref(&a), std::slice::from_ref(&b))
+    };
+    assert!(decided(100, 100), "a small pair far apart is apart");
+    assert!(decided(half, half), "a pair at the limit is decided");
+    assert!(!decided(half, half + 1), "a pair one edge past it is not");
+    assert!(!decided(half + 1, half), "in either order");
+}
+
 /// A ray to the right from the midpoint of a piece may pass through corners of the other region,
 /// or along an edge of it: it counts what it crosses once however many corners it touches. The
 /// bottom edge of a band has its midpoint at height 0, where a pentagon ten units off has a
