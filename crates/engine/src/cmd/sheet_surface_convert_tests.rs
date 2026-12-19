@@ -1418,3 +1418,31 @@ fn mirror_picks_on_the_covering_flange_s_end_give_the_same() {
         }
     }
 }
+
+/// The refusal on the end of the covering flange follows the side the bend turns to, not the face
+/// that was picked (#34762): a pick on the near half of the wall with `flip`, and a pick on the far
+/// half without it, ask for the same bend and give the same.
+#[test]
+fn a_flipped_pick_on_the_covering_flange_s_end_asks_what_the_unflipped_one_does() {
+    let t = TEST.thickness;
+    let flange = |x: f64, flip: bool, offset: f64| {
+        let mut s = thickened_plate(t);
+        run(&mut s, "sheet.flange", json!({"edges": [[50, 0, t], [50, 60, t]], "height": 20}));
+        run(&mut s, "sheet.flange", json!({"edges": [[0, 30, t], [100, 30, t]], "height": 20}));
+        let [covering, covered] = picked_corner(&s, [Vec3::new(0.0, 30.0, 12.0), Vec3::new(50.0, 0.0, 12.0)]).unwrap_or_else(|e| panic!("{e}"));
+        run(&mut s, "sheet.corner_join", json!({"covering": covering.to_string(), "covered": covered.to_string(), "kind": "full_overlap"}));
+        s.execute(
+            "sheet.flange",
+            &json!({"edges": [[x, 0.0, 12.0]], "height": 10, "angle": 90, "radius": 2, "position": "outside", "offset": offset, "flip": flip}),
+        )
+        .map(|_| body_volume(&s, "Plate"))
+        .map_err(|e| e.to_string())
+    };
+    for offset in [-3.0, -1.0, 0.0, 1.0] {
+        let (far, near_flipped) = (flange(-1.0, false, offset), flange(2.0, true, offset));
+        match (&far, &near_flipped) {
+            (Ok(a), Ok(b)) => assert!((a - b).abs() < 1e-6 * a, "offset {offset}: {a} vs {b}"),
+            _ => assert_eq!(far.is_ok(), near_flipped.is_ok(), "offset {offset}: {far:?} vs {near_flipped:?}"),
+        }
+    }
+}

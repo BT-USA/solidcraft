@@ -1555,7 +1555,7 @@ impl SurfaceSheet {
                         // A pick on the near half of the wall finds no flat past the lap either (the
                         // rip's edge is off the outline), so it is named however far it moves.
                         let short = by <= -band.cut + ON_LAP;
-                        if (short || !edge.far_face)
+                        if (short || !toward)
                             && cad_geom::vec_geom::piece_runs_along([a, b], [band.start, band.start + band.way * band.length], ON_LAP)
                         {
                             let advice = if short {
