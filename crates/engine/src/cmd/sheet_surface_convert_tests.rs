@@ -1408,7 +1408,13 @@ fn mirror_picks_on_the_covering_flange_s_end_give_the_same() {
             // Saving and reopening replays the pick through its saved name: the same body.
             let saved = s.doc.to_json();
             // A flange picked now says which rule found its edge.
-            assert!(saved.contains("\"pick_rule\": \"covering_end\""), "the new flange saves its pick rule");
+            assert!(
+                matches!(
+                    s.doc.features.last().map(|f| &f.kind),
+                    Some(solidcraft_doc::FeatureKind::SheetFlange { pick_rule: solidcraft_doc::PickRule::CoveringEnd, .. })
+                ),
+                "the new flange saves its pick rule"
+            );
             let reopened = Session::new(solidcraft_doc::Document::from_json(&saved).unwrap_or_else(|e| panic!("{e}")));
             let (now, again) = (body_volume(&s, "Plate"), body_volume(&reopened, "Plate"));
             assert!((now - again).abs() < 1e-6 * now, "reopened: {now} vs {again}");
@@ -1482,12 +1488,22 @@ fn a_flange_keeps_its_pick_rule_when_only_its_height_changes() {
     run(&mut s, "timeline.redefine", json!({"feature": id, "command": "sheet.flange", "params": moved}));
     assert!(s.doc.to_json().contains("\"pick_rule\": \"covering_end\""), "a flange picked again saves the new rule");
 
+    // Naming the flange's own sheet changes no pick: the rule it was saved with stays.
+    let mut same = Session::new(solidcraft_doc::Document::from_json(std::str::from_utf8(bytes).unwrap_or("")).unwrap_or_else(|e| panic!("{e}")));
+    let named = json!({"body": "Plate", "edges": [[99, 0, 12]], "height": 12, "angle": 90, "radius": 2, "position": "outside"});
+    run(&mut same, "timeline.redefine", json!({"feature": id, "command": "sheet.flange", "params": named}));
+    assert!(!same.doc.to_json().contains("pick_rule"), "naming the same sheet changed the rule");
     let t = TEST.thickness;
     let mut s = Session::default();
     rule(&mut s, "Test", t, TEST.k_factor, TEST.bend_radius, TEST.gap);
     lapped_plate_in_active_component(&mut s, t, 0.0);
     run(&mut s, "sheet.flange", json!({"edges": [[0.5, 0, 12]], "height": 10, "profile_sketch": true}));
-    assert!(s.doc.to_json().contains("\"pick_rule\": \"covering_end\""), "a flange with a profile sketch saves its rule");
+    // The flange just made, not the two that set the plate up.
+    let made = s.doc.features.last().map(|f| &f.kind);
+    assert!(
+        matches!(made, Some(solidcraft_doc::FeatureKind::SheetFlange { pick_rule: solidcraft_doc::PickRule::CoveringEnd, profile: Some(_), .. })),
+        "a flange with a profile sketch saves its rule: {made:?}"
+    );
 }
 
 /// A plate 100 x 60 x `t` at `x` thickened in the active component, its front flange covering the

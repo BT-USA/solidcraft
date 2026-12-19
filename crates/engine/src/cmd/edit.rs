@@ -5120,15 +5120,18 @@ fn redefine(s: &mut Session, p: &Value) -> Result<Value> {
     // again (#34762): the window sends back the points of the edges it was given, so a point that
     // is not one of them is a new pick, and opening the window and accepting it changes nothing.
     let keep_pick_rule = match &old.kind {
-        FeatureKind::SheetFlange { edges: stored, pick_rule, .. } if cid == "sheet.flange" => {
+        FeatureKind::SheetFlange { edges: stored, body, pick_rule, .. } if cid == "sheet.flange" => {
             let sent = params.get("edges").and_then(Value::as_array);
-            let same = sent.is_some_and(|sent| {
-                sent.len() == stored.len()
-                    && sent.iter().zip(stored).all(|(item, e)| {
-                        let point = item.get("point").unwrap_or(item);
-                        crate::params::vec3(point).is_some_and(|p| p.dist(e.point.0) < 1e-9)
-                    })
-            });
+            // Another body makes every point a new pick, as the remap below counts it.
+            let same_body = params.get("body").and_then(Value::as_str).is_none_or(|named| body.as_ref().is_none_or(|b| b.0 == named));
+            let same = same_body
+                && sent.is_some_and(|sent| {
+                    sent.len() == stored.len()
+                        && sent.iter().zip(stored).all(|(item, e)| {
+                            let point = item.get("point").unwrap_or(item);
+                            crate::params::vec3(point).is_some_and(|p| p.dist(e.point.0) < 1e-9)
+                        })
+                });
             same.then_some(*pick_rule)
         }
         _ => None,
