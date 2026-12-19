@@ -1301,3 +1301,59 @@ fn a_pick_on_the_end_of_the_covering_flange_finds_that_flange_s_end() {
         run(&mut s, "edit.undo", json!({}));
     }
 }
+
+/// An edge flange on the end of the flange that covers a lapped corner either builds or says why
+/// not (#34762): the lap runs along that end, past the outline, and a bend that starts between the
+/// outline and the lap's line has no flat, which was a layout failure or a kernel one. The two
+/// mirror corners give the same, and none fails any other way.
+#[test]
+fn a_flange_on_the_end_of_the_covering_flange_builds_or_names_the_lap() {
+    let t = TEST.thickness;
+    let kinds = [json!({"kind": "full_overlap"}), json!({"kind": "partial_overlap", "overlap": t / 2.0})];
+    for kind in &kinds {
+        for (angle, position) in [(90, "outside"), (30, "outside"), (60, "outside"), (30, "inside")] {
+            // Picks beyond the end and on either half of the wall's thickness (not on its middle,
+            // where which face is picked is down to rounding, and differs between the mirror walls).
+            for off in [-1.0, 0.5, 1.5] {
+                let mut got: Vec<Result<(f64, (f64, f64)), String>> = Vec::new();
+                for mirror in [false, true] {
+                    let mut s = thickened_plate(t);
+                    run(&mut s, "sheet.flange", json!({"edges": [[50, 0, t], [50, 60, t]], "height": 20}));
+                    run(&mut s, "sheet.flange", json!({"edges": [[0, 30, t], [100, 30, t]], "height": 20}));
+                    let side = if mirror { 100.0 } else { 0.0 };
+                    let (front, left) = (Vec3::new(50.0, 0.0, 12.0), Vec3::new(side, 30.0, 12.0));
+                    let [covering, covered] = picked_corner(&s, [left, front]).unwrap_or_else(|e| panic!("{e}"));
+                    let mut params = json!({"covering": covering.to_string(), "covered": covered.to_string()});
+                    for (k, v) in kind.as_object().into_iter().flatten() {
+                        params[k] = v.clone();
+                    }
+                    run(&mut s, "sheet.corner_join", params);
+                    let x = if mirror { 100.0 - off } else { off };
+                    let r = s.execute(
+                        "sheet.flange",
+                        &json!({"edges": [[x, 0.0, 12.0]], "height": 10, "angle": angle, "radius": 2, "position": position}),
+                    );
+                    got.push(match r {
+                        Ok(_) => {
+                            let flat = run(&mut s, "sheet.flat_pattern", json!({"body": "Plate"}));
+                            let size = (flat["flat_size_mm"][0].as_f64().unwrap_or(0.0), flat["flat_size_mm"][1].as_f64().unwrap_or(0.0));
+                            Ok((body_volume(&s, "Plate"), size))
+                        }
+                        Err(e) => Err(e.to_string()),
+                    });
+                }
+                let what = format!("{kind} {angle} {position}, pick at {off}");
+                match (&got[0], &got[1]) {
+                    (Ok(a), Ok(b)) => {
+                        assert!(a.0.is_finite() && a.0 > 0.0, "{what}: no body: {a:?}");
+                        assert!((a.0 - b.0).abs() < 1e-6 * a.0 && same_size(a.1, b.1, 1e-6), "{what}: mirror corners differ: {a:?} vs {b:?}");
+                    }
+                    (Err(a), Err(b)) => {
+                        assert!(a == b && a.contains("lap runs"), "{what}: refused another way: {a} / {b}");
+                    }
+                    other => panic!("{what}: the mirror corners differ: {other:?}"),
+                }
+            }
+        }
+    }
+}
