@@ -1878,3 +1878,100 @@ fn a_hole_on_a_mesh_body_is_refused_naming_convert_mesh() {
     let error = s.execute("solid.hole", &json!({"diameter": "4 mm", "depth": "5 mm", "position": [5, 10, 30]})).unwrap_err().to_string();
     assert!(error.contains("`Mesh` is a mesh body") && error.contains("Convert Mesh"), "{error}");
 }
+
+/// Repair mesh first on a closed mesh that touches itself along an edge (#33929): Reconstruct
+/// builds the shape it was given, whichever way its squares are cut.
+#[test]
+fn repair_mesh_first_then_reconstruct_builds_a_mesh_that_touches_itself_along_an_edge() {
+    let one = [[0, 0, 0], [1, 1, 0], [0, 0, 1], [0, 1, 1], [1, 1, 1]];
+    let two = [[0, 0, 0], [1, 1, 0], [0, 0, 1], [1, 1, 1], [0, 0, 2], [0, 1, 2], [1, 1, 2]];
+    for (cells, want) in [(&one[..], 5000.), (&two[..], 7000.)] {
+        for flip in [true, false] {
+            let mut s = cubes_mesh(cells, flip);
+            run(&mut s, "mesh.convert", json!({"body": "Mesh", "tolerance": "0.01 mm", "repair": true, "method": "reconstruct"}));
+            assert!(s.model.results.iter().all(|r| r.error.is_none()), "{:?}", s.model.results);
+            let state = s.model.state();
+            let solid = &state.body("Mesh").unwrap().body;
+            assert!(!solid.is_mesh());
+            let got = solidcraft_kernel::measure(solid).unwrap().volume;
+            assert!((got - want).abs() < 1e-6, "flip {flip}: volume {got}, want {want}");
+        }
+    }
+}
+
+/// The outside of the 10 mm cubes at `cells` as one imported mesh, each square cut on its first
+/// diagonal or, with `flip`, on its other one.
+fn cubes_mesh(cells: &[[i32; 3]], flip: bool) -> Session {
+    cubes_mesh_apart(cells, flip, 0.0)
+}
+
+/// [`cubes_mesh`] with every cube but the first moved `gap` mm along x and y.
+fn cubes_mesh_apart(cells: &[[i32; 3]], flip: bool, gap: f64) -> Session {
+    let (mut positions, mut triangles) = (Vec::new(), Vec::new());
+    for cell in cells {
+        for (axis, side) in [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)] {
+            let mut beside = *cell;
+            beside[axis] += if side == 1 { 1 } else { -1 };
+            if cells.contains(&beside) {
+                continue;
+            }
+            let mut square = [[0, 0], [1, 0], [1, 1], [0, 1]].map(|[a, b]| {
+                let mut at = *cell;
+                at[axis] += side;
+                at[(axis + 1) % 3] += a;
+                at[(axis + 2) % 3] += b;
+                at.map(|x| f64::from(x) * 10.)
+            });
+            if side == 0 {
+                square.reverse();
+            }
+            let n = positions.len() as u32 / 3;
+            if cells.first() != Some(cell) {
+                for p in &mut square {
+                    p[0] += gap;
+                    p[1] += gap;
+                }
+            }
+            positions.extend(square.into_iter().flatten());
+            let halves = if flip { [[0, 1, 3], [1, 2, 3]] } else { [[0, 1, 2], [0, 2, 3]] };
+            triangles.extend(halves.into_iter().flatten().map(|i: u32| n + i));
+        }
+    }
+    let mut doc = Document::default();
+    doc.add_feature(
+        FeatureKind::MeshImport {
+            file: "public-safe-pinched-cubes.stl".into(),
+            meshes: vec![MeshData {
+                name: "Mesh".into(),
+                positions: positions.into(),
+                triangles: triangles.into(),
+                color: None,
+                corner_normals: Default::default(),
+                fan_diagonals: Default::default(),
+            }],
+        },
+        Some("Imported mesh"),
+    )
+    .unwrap();
+    Session::new(doc)
+}
+
+/// Two closed cubes a hair apart along an edge (#33929): inside the weld's tolerance, but two
+/// bodies as given. Repair mesh first leaves them so, and each method answers as it does without.
+#[test]
+fn repair_mesh_first_leaves_cubes_a_hair_apart_along_an_edge_apart() {
+    let outcome = |gap: f64, method: &str, repair: bool| {
+        let mut s = cubes_mesh_apart(&[[0, 0, 0], [1, 1, 0]], false, gap);
+        let refused = s.execute("mesh.convert", &json!({"body": "Mesh", "tolerance": "0.01 mm", "repair": repair, "method": method}));
+        let state = s.model.state();
+        let volume: f64 = state.bodies.iter().map(|b| solidcraft_kernel::measure(&b.body).unwrap().volume).sum();
+        assert!((volume - 2000.0).abs() < 1e-2, "gap {gap}, {method}, repair {repair}: {volume}");
+        refused.err().map(|e| e.to_string())
+    };
+    for gap in [1e-6, 1e-4] {
+        for method in ["standard", "reconstruct"] {
+            assert_eq!(outcome(gap, method, true), outcome(gap, method, false), "gap {gap}, {method}");
+        }
+    }
+    assert_eq!(outcome(1e-4, "standard", true), None);
+}

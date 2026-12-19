@@ -47,6 +47,7 @@ impl MeshFit for Solidcore {
             corners_merged: r.corners_merged,
             open_edges: r.open_edges,
             crowded_edges: r.crowded_edges,
+            pinched_edges: r.pinched_edges,
             sheets_left_open: r.sheets_left_open,
             shells_sharing_edges: r.shells_sharing_edges,
         };
