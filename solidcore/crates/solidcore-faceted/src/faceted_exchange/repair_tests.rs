@@ -5510,6 +5510,21 @@ fn a_waist_the_weld_would_close_keeps_the_volume_it_was_given() {
     let r = repair(&points, &triangles, NEVER).unwrap();
     assert!(r.report.closed(), "{:?}", r.report);
     assert_eq!((r.mesh.triangles.len(), r.report.facets_unhooked), (36, 2));
+    // An unrelated edge of the waist split by a point the weld merges away: the facets it makes
+    // collapse in both welds and must not veto the second.
+    let (mut points, mut triangles) = waisted(0.0005);
+    points.push([0.0005, 0.0, 0.0]);
+    for (old, [x, y]) in [
+        ([0, 2, 1], [[0, 2, 20], [20, 2, 1]]),
+        ([0, 1, 11], [[0, 20, 11], [20, 1, 11]]),
+    ] {
+        let at = triangles.iter().position(|t| *t == old).unwrap();
+        triangles.splice(at..=at, [x, y]);
+    }
+    let r = repair(&points, &triangles, NEVER).unwrap();
+    assert!(r.report.closed(), "{:?}", r.report);
+    assert_eq!(r.mesh.triangles.len(), 36);
+    assert_eq!(r.report.facets_unhooked, 0);
     // A facet through the waist as well (an edge of three), beside a clean waist further along:
     // the second weld would close one edge fewer overall, but the edge at the tips has three
     // facets, so the first weld stands for both.

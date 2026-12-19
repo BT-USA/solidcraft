@@ -736,18 +736,19 @@ fn apart_tips(
     // mesh would let one closed edge make up for another opened.
     let after = edge_uses(&tris2);
     // Each side of a facet as the first weld made it (none if the facet was gone there) and as
-    // the second does; none at all if the second weld loses the facet.
-    let seams = |t: &Tri| -> Option<Vec<Seam>> {
+    // the second does; none at all if the second weld loses a facet the first kept, or one with a
+    // held corner. A facet both welds lose, away from the tips, has no side to keep.
+    let seams = |t: &Tri, held_here: bool| -> Option<Vec<Seam>> {
         let [a, b, c] = t.map(welded);
         let [x, y, z] = t.map(to);
         let [p, q, r] = *t;
         if p == q || q == r || r == p {
             return Some(Vec::new());
         }
-        if x == y || y == z || z == x {
-            return None;
-        }
         let there = a != b && b != c && c != a;
+        if x == y || y == z || z == x {
+            return (!there && !held_here).then(Vec::new);
+        }
         Some(vec![
             (there.then(|| key(a, b)), key(x, y)),
             (there.then(|| key(b, c)), key(y, z)),
@@ -760,7 +761,7 @@ fn apart_tips(
                 .get(*c as usize)
                 .is_some_and(|p| held.contains(&held_bits(*p)))
         });
-        let Some(edges) = seams(t) else {
+        let Some(edges) = seams(t, held_here) else {
             return false;
         };
         edges.iter().all(|(first, second)| {
