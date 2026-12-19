@@ -870,6 +870,17 @@ impl SurfaceSheet {
             return Ok(Vec::new());
         }
         let dev = self.develop().map_err(|e| DocError::Invalid(e.to_string()))?;
+        // The panels' pieces (their trims and the sheet's cuts taken from them) are costly to make
+        // and only ever lie inside the panels' own outlines: where no pair's boxes, taken from
+        // those outlines, meet, nothing passes through anything and the pieces are not made.
+        let rough = self.corner_panel_boxes(&dev)?;
+        let near = |a: usize, b: usize| match (rough.get(a).copied().flatten(), rough.get(b).copied().flatten()) {
+            (Some(a), Some(b)) => a.meets(&b),
+            _ => true,
+        };
+        if !pairs.iter().any(|(panel, candidates)| candidates.iter().any(|&other| near(*panel, other))) {
+            return Ok(Vec::new());
+        }
         let parts = self.corner_panel_parts(&dev)?;
         // A panel's solid is made when a pair needs it, and only a pair whose boxes meet is
         // measured: a boolean for every pair of a long run of flanges is what made the check slow.
@@ -906,6 +917,30 @@ impl SurfaceSheet {
             .iter()
             .map(|part| part.as_ref().map_or_else(|| Ok(Vec::new()), |part| part.solids(self.sheet.thickness)))
             .collect()
+    }
+
+    /// The box around each flat panel's solid, a little grown, from the panel's outline before its
+    /// trims and the sheet's cuts: a box that holds what [`Self::corner_panel_parts`] boxes, made
+    /// without the work of its pieces. `None` where no box is known.
+    fn corner_panel_boxes(&self, dev: &Development) -> Result<Vec<Option<solidcraft_geom::Aabb3>>> {
+        let folded = crate::sheet_surface_convert::fold_onto(&self.sheet, dev, &self.places)?;
+        let thickness = self.sheet.thickness;
+        Ok((0..self.sheet.panels.len())
+            .map(|index| {
+                if !matches!(self.sheet.panels.get(index).map(|panel| &panel.surface), Some(Surface::Plane)) {
+                    return None;
+                }
+                let flat = dev.panels.get(index)?.as_ref()?;
+                let (at, place) = (dev.placements.get(index).copied().flatten()?, folded.places.get(index).copied().flatten()?);
+                let frame = crate::sheet_surface_cuts::lift(&place, &at.inverse());
+                let outline = outline_box(&flat.region.outer)?;
+                let local = solidcraft_geom::Aabb3 {
+                    min: Vec3::new(outline.min.x, outline.min.y, 0.0),
+                    max: Vec3::new(outline.max.x, outline.max.y, thickness),
+                };
+                Some(local.image_bounds(|p| frame.point(p)).inflated(0.01))
+            })
+            .collect())
     }
 
     /// Each flat panel's region and its place in the folded sheet, with the box around the solid

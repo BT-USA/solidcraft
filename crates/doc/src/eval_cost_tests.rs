@@ -5266,6 +5266,49 @@ fn a_flange_lays_its_sheet_out_once() {
     }
 }
 
+/// A flange that leans, built clear of the sheet's other panels, is not checked for running
+/// through them by laying the sheet's pieces out (#28885): the boxes of the panels' outlines say
+/// at once that nothing is met, so only the flat the flange itself needs is laid out.
+#[test]
+fn a_leaning_flange_clear_of_the_others_lays_its_sheet_out_once() {
+    let mut doc = Document::new("flanges");
+    flat_sheet(&mut doc, Vec2::new(0.0, 0.0), 150.0, 100.0);
+    let mut model = Model::new();
+    model.evaluate(&doc);
+    let flange = |p: Vec3, angle: &str| FeatureKind::SheetFlange {
+        edges: vec![FlangeEdge::at(p)],
+        height: "20 mm".into(),
+        angle: angle.into(),
+        radius: None,
+        position: "inside".into(),
+        flip: false,
+        body: None,
+        corner_relief_shape: None,
+        corner_relief: None,
+        height_from: None,
+        profile: None,
+        bend_relief_shape: None,
+        corners: Vec::new(),
+        offset: None,
+        start_setback: None,
+        end_setback: None,
+        start_extension: None,
+        end_extension: None,
+        k_factor: None,
+        bend_allowance: None,
+    };
+    // A right-angle flange on one rim, then a leaning one on the rim across the sheet.
+    for (p, angle) in [(Vec3::new(75.0, 0.0, 2.5), "90 deg"), (Vec3::new(75.0, 100.0, 2.5), "45 deg")] {
+        let names = crate::sheet::sheet_edge_names(&model.state(), &[p]);
+        let id = doc.add_feature(flange(p, angle), None).unwrap();
+        doc.feature_mut(id).unwrap().edge_names = names;
+        let built = counted(|| model.evaluate(&doc)).flats;
+        assert_eq!(model.result(id).unwrap().error, None, "the {angle} flange at {p:?} builds");
+        assert_eq!(built, 1, "the {angle} flange at {p:?}: flats laid out building it");
+        assert!(model.result(id).unwrap().warning.is_none(), "the {angle} flange at {p:?} runs through nothing");
+    }
+}
+
 /// `sheets` flat sheets of the default rule, 150 x 100 mm, each flanged on its four rims by one
 /// flange feature and followed by `boxes` boxes apart from it: every feature after the first
 /// sheet starts from a model that holds sheets. The flanges' picks are named on the model as it is.
