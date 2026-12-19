@@ -362,7 +362,8 @@ fn keep_whole(
     let pinched = if crowded == 0 {
         0
     } else {
-        pinched_edges(&mesh.positions, &mesh.triangles)
+        let held = mesh.triangles.get(start..).unwrap_or_default();
+        report.pinched_edges + pinched_edges(&mesh.positions, held, None)
     };
     if open == 0 && crowded == pinched {
         by_nesting(
@@ -505,6 +506,13 @@ fn attempt(
         out.sort_unstable();
         return Ok(Attempt::Lost(out));
     }
+    // Where the surface may touch itself and be kept so: the edges crowded as given, never one
+    // the weld or a later merge makes.
+    let own: BTreeSet<(u32, u32)> = edge_uses(&exact)
+        .into_iter()
+        .filter(|(_, uses)| *uses > 2)
+        .map(|((a, b), _)| key(welded(a), welded(b)))
+        .collect();
     // The facets as given, over the welded corners: step 7 keeps the way a nested shell was
     // given, whatever the passes split, merge or drop.
     let given_turn = tris.clone();
@@ -530,6 +538,7 @@ fn attempt(
     let mut pieces: Vec<(Tri, Tri)> = Vec::new();
     one_pass(
         &points,
+        &own,
         &mut tris,
         &mut report,
         &mut work,
@@ -586,6 +595,7 @@ fn attempt(
         }
         match one_pass(
             &points,
+            &own,
             &mut tris,
             &mut report,
             &mut work,
@@ -611,7 +621,7 @@ fn attempt(
     report.open_edges = uses.values().filter(|n| **n == 1).count();
     report.crowded_edges = uses.values().filter(|n| **n > 2).count();
     if report.crowded_edges > 0 {
-        report.pinched_edges = pinched_edges(&points, &tris);
+        report.pinched_edges = pinched_edges(&points, &tris, Some(&own));
     }
     // The facets as given are followed through the splits and moves as they were made (a facet
     // the passes folded away may have a piece left).
@@ -634,6 +644,7 @@ fn attempt(
 /// up what each pass does.
 fn one_pass(
     points: &[V3],
+    own: &BTreeSet<(u32, u32)>,
     tris: &mut Vec<Tri>,
     report: &mut RepairReport,
     work: &mut u64,
@@ -660,7 +671,7 @@ fn one_pass(
     // others (flaps, fins, walls inside) go, and the holes they leave are filled below. The
     // sheets are turned one way again over the edges that pairing made ordinary.
     stop()?;
-    let unhooked = untangle(points, tris, work, stop)?;
+    let unhooked = untangle(points, own, tris, work, stop)?;
     report.facets_unhooked += unhooked;
     report.triangles_removed += unhooked;
     if unhooked > 0 {
@@ -923,6 +934,7 @@ fn bend(a: Option<V3>, b: Option<V3>) -> f64 {
 /// with [`RepairError::Limit`] rather than choose with less care.
 fn untangle(
     points: &[V3],
+    own: &BTreeSet<(u32, u32)>,
     tris: &mut Vec<Tri>,
     work: &mut u64,
     stop: &dyn Fn() -> Result<(), RepairError>,
@@ -957,7 +969,7 @@ fn untangle(
         .collect();
     let score = |f: usize| scored.get(&f).copied().unwrap_or((0, None));
     // Edges where the surface touches itself keep all their facets.
-    let kept_whole = pinches(points, tris, &on);
+    let kept_whole = pinches(points, tris, own, &on);
     let mut gone: BTreeSet<usize> = BTreeSet::new();
     for (&(a, b), facets) in &on {
         if kept_whole.contains(&(a, b)) {
@@ -1097,12 +1109,14 @@ fn touches_itself(points: &[V3], tris: &[Tri], (a, b): (u32, u32), facets: &[usi
 }
 
 /// The edges of `tris` that [`untangle`] leaves as they are: those of each run of crowded edges
-/// (joined at their corners) where the surface touches itself at every one, and no open edge
+/// (joined at their corners) where the surface touches itself at every one, as it did as given
+/// (every one is in `own`), and no open edge
 /// reaches a corner of the run. The rim of a flap standing on the run does, however the flap is
 /// cut into facets; a hole elsewhere in the mesh says nothing about it and is filled afterwards.
 fn pinches(
     points: &[V3],
     tris: &[Tri],
+    own: &BTreeSet<(u32, u32)>,
     on: &BTreeMap<(u32, u32), Vec<usize>>,
 ) -> BTreeSet<(u32, u32)> {
     let crowded: Vec<((u32, u32), &[usize])> = on
@@ -1133,7 +1147,10 @@ fn pinches(
         .iter()
         .enumerate()
         .filter(|(_, ((a, b), facets))| {
-            open.contains(a) || open.contains(b) || !touches_itself(points, tris, (*a, *b), facets)
+            open.contains(a)
+                || open.contains(b)
+                || !own.contains(&(*a, *b))
+                || !touches_itself(points, tris, (*a, *b), facets)
         })
         .map(|(i, _)| root(&mut run, i))
         .collect();
@@ -1145,8 +1162,9 @@ fn pinches(
         .collect()
 }
 
-/// The edges of `tris` where the surface only touches itself ([`touches_itself`]).
-fn pinched_edges(points: &[V3], tris: &[Tri]) -> usize {
+/// The edges of `tris` where the surface only touches itself ([`touches_itself`]), of those in
+/// `own` if given.
+fn pinched_edges(points: &[V3], tris: &[Tri], own: Option<&BTreeSet<(u32, u32)>>) -> usize {
     let mut on: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
     for (index, t) in tris.iter().enumerate() {
         for (a, b) in sides(*t) {
@@ -1154,7 +1172,9 @@ fn pinched_edges(points: &[V3], tris: &[Tri]) -> usize {
         }
     }
     on.iter()
-        .filter(|(edge, facets)| touches_itself(points, tris, **edge, facets))
+        .filter(|(edge, facets)| {
+            own.is_none_or(|own| own.contains(edge)) && touches_itself(points, tris, **edge, facets)
+        })
         .count()
 }
 

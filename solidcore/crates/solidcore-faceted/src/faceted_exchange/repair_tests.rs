@@ -1275,7 +1275,7 @@ fn an_edge_of_thousands_of_facets_is_untangled_within_the_work_limit_and_can_be_
     let mut triangles = fan.clone();
     let mut work = 0;
     assert_eq!(
-        untangle(&points, &mut triangles, &mut work, go),
+        untangle(&points, &BTreeSet::new(), &mut triangles, &mut work, go),
         Ok(3_000 - 2)
     );
     assert_eq!(edge_uses(&triangles).get(&key(0, 1)), Some(&2));
@@ -1291,13 +1291,19 @@ fn an_edge_of_thousands_of_facets_is_untangled_within_the_work_limit_and_can_be_
     // Past the work limit the repair stops, and it stops when cancelled.
     let mut work = MOST_FILL_WORK;
     assert_eq!(
-        untangle(&points, &mut fan.clone(), &mut work, go),
+        untangle(&points, &BTreeSet::new(), &mut fan.clone(), &mut work, go),
         Err(RepairError::Limit)
     );
     let mut work = 0;
     let cancelled = &|| Err(RepairError::Cancelled);
     assert_eq!(
-        untangle(&points, &mut fan.clone(), &mut work, cancelled),
+        untangle(
+            &points,
+            &BTreeSet::new(),
+            &mut fan.clone(),
+            &mut work,
+            cancelled
+        ),
         Err(RepairError::Cancelled)
     );
 }
@@ -5115,7 +5121,7 @@ fn cancel_stops_the_pair_search_on_one_edge_while_it_runs() {
     };
     let mut work = 0;
     assert_eq!(
-        untangle(&points, &mut fan, &mut work, &stop),
+        untangle(&points, &BTreeSet::new(), &mut fan, &mut work, &stop),
         Err(RepairError::Cancelled)
     );
     assert_eq!(checks.get(), 2);
@@ -5359,6 +5365,61 @@ fn a_hole_away_from_an_edge_the_surface_touches_itself_along_is_filled() {
         let r = repair(&points, &holed, NEVER).unwrap();
         assert_kept(&r, &points, &triangles, 5000.0, &format!("flip {flip}"));
     }
+}
+
+/// A closed prism over a 4 x 4 outline with a waist `gap` wide between its two inner corners.
+fn waisted(gap: f64) -> (Vec<V3>, Vec<Tri>) {
+    let ring = [
+        [0.0, 0.0],
+        [4.0, 0.0],
+        [4.0, 1.0],
+        [2.0, 2.0],
+        [4.0, 3.0],
+        [4.0, 4.0],
+        [0.0, 4.0],
+        [0.0, 3.0],
+        [2.0 - gap, 2.0],
+        [0.0, 1.0],
+    ];
+    let cap: [Tri; 8] = [
+        [0, 1, 2],
+        [0, 2, 3],
+        [0, 3, 8],
+        [0, 8, 9],
+        [5, 6, 7],
+        [5, 7, 8],
+        [5, 8, 3],
+        [5, 3, 4],
+    ];
+    let n = ring.len() as u32;
+    let mut points: Vec<V3> = ring.iter().map(|c| [c[0], c[1], 0.0]).collect();
+    points.extend(ring.iter().map(|c| [c[0], c[1], 1.0]));
+    let mut triangles = Vec::new();
+    for [a, b, c] in cap {
+        triangles.push([a, c, b]);
+        triangles.push([a + n, b + n, c + n]);
+    }
+    for a in 0..n {
+        let b = (a + 1) % n;
+        triangles.push([a, b, b + n]);
+        triangles.push([a, b + n, a + n]);
+    }
+    (points, triangles)
+}
+
+/// The weld makes the two walls of a narrow waist one edge: the surface did not touch itself
+/// there as given, so the pair is taken apart and the mesh closed.
+#[test]
+fn an_edge_the_weld_makes_is_not_kept_as_one_the_surface_touches_itself_along() {
+    let (points, triangles) = waisted(0.0005);
+    let r = repair(&points, &triangles, NEVER).unwrap();
+    assert!(r.report.closed(), "{:?}", r.report);
+    assert_eq!(r.report.pinched_edges, 0, "{:?}", r.report);
+    // A waist wider than the weld's reach is not touched.
+    let (points, triangles) = waisted(0.002);
+    let r = repair(&points, &triangles, NEVER).unwrap();
+    assert!(r.report.closed(), "{:?}", r.report);
+    assert_eq!(r.mesh.triangles.len(), triangles.len(), "{:?}", r.report);
 }
 
 #[test]
