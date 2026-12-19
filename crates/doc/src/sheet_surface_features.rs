@@ -1544,19 +1544,19 @@ impl SurfaceSheet {
             // slanted edge, not square across from its ends); at a junction, square across from
             // the junction.
             // An edge a lap grows its panel past stands out along the rip: the lap's own line is
-            // that much past the outline. A bend that starts between the outline and that line
+            // that much past the outline. A bend that moves the edge out by no more than that
             // leaves the rip's edge inside the panel and the lap sticking out of the bend, so the
-            // sheet cannot be laid flat (#34762). One that starts at the line or beyond covers it.
+            // sheet cannot be laid flat (#34762). Moving it out by more covers the lap.
             if by > 1e-9 {
                 for joint in &self.sheet.joints {
                     let JointKind::Rip(rip) = &joint.kind else { continue };
                     for (on, on_a) in [(&joint.a, true), (&joint.b, false)] {
                         let Some(band) = lap_band(rip, on_a, t).filter(|band| on.panel == edge.panel && band.cut < -ON_LAP) else { continue };
-                        let (s0, s1) = ((band.start - a).dot(d), (band.start + band.way * band.length - a).dot(d));
-                        let along = s0.min(s1) < a.dist(b) - ON_LAP && s0.max(s1) > ON_LAP;
-                        if along && (band.start - a).dot(d.perp()).abs() <= ON_LAP && band.way.cross(d).abs() <= ON_LAP && by <= -band.cut + ON_LAP {
+                        if by <= -band.cut + ON_LAP
+                            && cad_geom::vec_geom::piece_runs_along([a, b], [band.start, band.start + band.way * band.length], ON_LAP)
+                        {
                             return err(format!(
-                                "this edge is where a lapped corner's lap runs {:.3} mm past the panel: a flange's bend that starts {by:.3} mm out of it would leave the lap inside the bend; start it {:.3} mm or more out, or bend from the lap's end",
+                                "this edge is where a lapped corner's lap runs {:.3} mm past the panel: a flange here moves the edge out {by:.3} mm, which leaves the lap inside the bend; it must move it out by more than {:.3} mm, or bend from the lap's end",
                                 -band.cut, -band.cut
                             ));
                         }

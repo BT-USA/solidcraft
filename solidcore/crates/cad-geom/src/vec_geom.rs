@@ -358,6 +358,24 @@ pub fn span_along(min: Vec3, max: Vec3, origin: Vec3, direction: Vec3) -> [f64; 
     [low, high]
 }
 
+/// Whether the straight `piece` lies along the straight `edge`, within `tol` of its line, and
+/// over some of the edge's inside, past `tol` from each end: a piece that only touches an end
+/// of the edge, or lies across it, or off it, is not along it. False for an edge with no length
+/// or numbers that are not finite.
+#[must_use]
+pub fn piece_runs_along(edge: [Vec2; 2], piece: [Vec2; 2], tol: f64) -> bool {
+    let d = edge[1] - edge[0];
+    let len = d.len();
+    if !(len.is_finite() && len > tol) {
+        return false;
+    }
+    let (way, across) = (d * (1.0 / len), Vec2::new(-d.y, d.x) * (1.0 / len));
+    let on = |p: Vec2| (p - edge[0]).dot(across).abs() <= tol;
+    let at = |p: Vec2| (p - edge[0]).dot(way);
+    let (s0, s1) = (at(piece[0]), at(piece[1]));
+    on(piece[0]) && on(piece[1]) && s0.min(s1) < len - tol && s0.max(s1) > tol
+}
+
 /// Where the line through `p` along `dir` (any length but zero) meets the straight lines `lines`
 /// furthest from `p` each way, `p` itself being the nearest either end can be: the stretch of that
 /// line the lines span through `p`, so that what starts past its end starts clear of them all. A
@@ -720,5 +738,22 @@ mod off_unrolled_chord_tests {
         );
         assert!(off_unrolled_chord(&helix[..1], 150.0).is_none());
         assert!(off_unrolled_chord(&[helix[0], helix[0]], 150.0).is_none());
+    }
+}
+
+#[cfg(test)]
+mod piece_runs_along_tests {
+    use super::*;
+
+    #[test]
+    fn a_piece_is_along_an_edge_only_on_its_line_and_over_its_inside() {
+        let edge = [Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0)];
+        let at = |a: (f64, f64), b: (f64, f64)| piece_runs_along(edge, [Vec2::new(a.0, a.1), Vec2::new(b.0, b.1)], 1e-6);
+        assert!(at((2.0, 0.0), (5.0, 0.0)));
+        assert!(at((12.0, 0.0), (-3.0, 0.0)), "longer than the edge, either way round");
+        assert!(!at((10.0, 0.0), (15.0, 0.0)), "only touching the end");
+        assert!(!at((2.0, 0.5), (5.0, 0.5)), "off the line");
+        assert!(!at((2.0, 0.0), (2.0, 5.0)), "across it");
+        assert!(!piece_runs_along([Vec2::new(1.0, 1.0); 2], [Vec2::new(0.0, 0.0), Vec2::new(2.0, 2.0)], 1e-6));
     }
 }

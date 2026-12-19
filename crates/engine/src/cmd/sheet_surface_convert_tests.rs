@@ -1357,3 +1357,30 @@ fn a_flange_on_the_end_of_the_covering_flange_builds_or_names_the_lap() {
         }
     }
 }
+
+/// The refusal on the end of a lapped corner's covering flange (#34762) is exact: the 90 degree
+/// outside flange on a pick beyond the outline moves the edge out by 4 + `offset`, and the lap
+/// runs 2 past the panel: out by the lap or less is refused naming it, out by more builds.
+#[test]
+fn a_flange_on_the_covering_flange_s_end_builds_only_past_the_lap() {
+    let t = TEST.thickness;
+    let flange = |offset: f64| {
+        let mut s = thickened_plate(t);
+        run(&mut s, "sheet.flange", json!({"edges": [[50, 0, t], [50, 60, t]], "height": 20}));
+        run(&mut s, "sheet.flange", json!({"edges": [[0, 30, t], [100, 30, t]], "height": 20}));
+        let [covering, covered] = picked_corner(&s, [Vec3::new(0.0, 30.0, 12.0), Vec3::new(50.0, 0.0, 12.0)]).unwrap_or_else(|e| panic!("{e}"));
+        run(&mut s, "sheet.corner_join", json!({"covering": covering.to_string(), "covered": covered.to_string(), "kind": "full_overlap"}));
+        s.execute(
+            "sheet.flange",
+            &json!({"edges": [[-1.0, 0.0, 12.0]], "height": 10, "angle": 90, "radius": 2, "position": "outside", "offset": offset}),
+        )
+        .map_err(|e| e.to_string())
+    };
+    for (offset, builds) in [(-3.0, false), (-2.5, false), (-2.0, false), (-1.99, true), (-1.0, true), (0.0, true)] {
+        let r = flange(offset);
+        assert_eq!(r.is_ok(), builds, "offset {offset}: {r:?}");
+        if let Err(e) = r {
+            assert!(e.contains("lap runs 2.000 mm"), "offset {offset}: {e}");
+        }
+    }
+}
