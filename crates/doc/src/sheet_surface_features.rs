@@ -809,7 +809,7 @@ impl SurfaceSheet {
         for (i, (panel, place)) in self.sheet.panels.iter().zip(&folded.places).enumerate() {
             let (Surface::Plane, Some(place)) = (&panel.surface, place) else { continue };
             let q = place.inverse().point(p);
-            let rounding = height_rounding(place, p);
+            let rounding = place.height_rounding(p);
             if !(q.z >= -t - 1e-6 && q.z <= 2.0 * t + 1e-6) {
                 continue;
             }
@@ -4546,29 +4546,6 @@ const RIP_EVEN: f64 = 1e-9;
 /// edge on an anchor.
 const ON_LAP: f64 = 1e-6;
 
-/// The most the computed height of a pick `p` above a panel's face can differ from its exact value
-/// (mm), for the placement `place` as stored (#34762). Its inverse takes the height as
-/// `((c.x p.x + c.y p.y) + c.z p.z) + shift` where `c` is the placement's stored Z axis, because
-/// `Rigid3::inverse` transposes the turn (`place.z.x`, `place.z.y`, `place.z.z`: stored values, not assumed to be at most 1) and `shift`
-/// is `-((c.x s.x + c.y s.y) + c.z s.z)` for the placement's shift `s`. Each is a sum of three
-/// products, three roundings deep, and one more rounding joins them: by the standard bound each is
-/// off by at most `g4` times the sum of the sizes of its terms, `g4 = 4u / (1 - 4u)` with
-/// `u = EPSILON / 2` one rounding, and `g4 <= 5u` for such `u`. So the error is at most
-/// `5u * S` for `S = sum |c_i p_i| + sum |c_i s_i|`. `S` itself is six products and five sums of
-/// non-negative terms, so computed it is within a factor `1 - g6` of its value (`g6 <= 7u`):
-/// `S_true <= S / (1 - 7u) <= S (1 + 14u)`. Telling a height from halfway then rounds one
-/// difference, by `1 + u`: a computed distance from halfway greater than this bound, times
-/// `1 + u`, is a true distance greater than the error. `5u (1 + 14u)(1 + u) <= 5u (1 + 16u)`.
-/// What the placement's stored numbers differ from the panel's true position by is not in it.
-fn height_rounding(place: &Rigid3, p: Vec3) -> f64 {
-    let u = f64::EPSILON / 2.0;
-    let c = [place.z.x, place.z.y, place.z.z];
-    let at = [p.x, p.y, p.z];
-    let by = [place.shift.x, place.shift.y, place.shift.z];
-    let size: f64 = (0..3).map(|i| (c[i] * at[i]).abs()).sum::<f64>() + (0..3).map(|i| (c[i] * by[i]).abs()).sum::<f64>();
-    5.0 * u * size * (1.0 + 16.0 * u)
-}
-
 /// How far (mm) a fold's zone reaches along its line past a curved end of the outline: past the
 /// sag of the chords the end was measured on (1e-4 mm), so that the zone holds the curve's bulge.
 /// What lies past the curve is cut off again.
@@ -7493,7 +7470,7 @@ mod tests {
 
     /// A pick exactly halfway through the sheet's thickness on a turned panel still counts as halfway
     /// where the heights round (#34762): the placement's stored numbers are far from 0 and 1, and the
-    /// computed height is off by more than an ulp of 0.75, within the bound `height_rounding` gives.
+    /// computed height is off by more than an ulp of 0.75, within the bound `Rigid3::height_rounding` gives.
     #[test]
     fn a_pick_halfway_on_a_turned_panel_is_halfway_whatever_the_rounding() {
         let d = 1.0 / 140_737_488_355_328.0;
@@ -7502,17 +7479,17 @@ mod tests {
         let z = Vec3::new(x.y * y.z - x.z * y.y, x.z * y.x - x.x * y.z, x.x * y.y - x.y * y.x);
         let place = Rigid3 { x, y, z, shift: Vec3::new(21.0 + d, 0.0, 0.0) };
         let p = Vec3::new(22.0 + d, 0.0, 0.0);
-        let rounding = height_rounding(&place, p);
+        let rounding = place.height_rounding(p);
         let height = place.inverse().point(p).z;
         // The exact height is 0.75, half of the 1.5 sheet; the computed one is not exactly that.
         assert!(height != 0.75, "the rounding this test exists for did not happen: {height}");
         assert!((height - 0.75).abs() <= rounding, "computed {height} is {} off, more than the bound {rounding}", (height - 0.75).abs());
         // A pick a real distance off halfway is not within it.
         let off = Vec3::new(22.0 + d + 1e-9, 0.0, 0.0);
-        assert!((place.inverse().point(off).z - 0.75).abs() > height_rounding(&place, off));
+        assert!((place.inverse().point(off).z - 0.75).abs() > place.height_rounding(off));
         // The bound grows with the sizes it is rounded from: none for a pick at the origin of a
         // panel that does not shift.
         let flat = Rigid3 { x: Vec3::new(1.0, 0.0, 0.0), y: Vec3::new(0.0, 1.0, 0.0), z: Vec3::new(0.0, 0.0, 1.0), shift: Vec3::ZERO };
-        assert_eq!(height_rounding(&flat, Vec3::new(5.0, 7.0, 0.0)), 0.0);
+        assert_eq!(flat.height_rounding(Vec3::new(5.0, 7.0, 0.0)), 0.0);
     }
 }

@@ -5116,6 +5116,23 @@ fn redefine(s: &mut Session, p: &Value) -> Result<Value> {
     trial.refresh();
     // The model the edited feature drills into: where a hole's entry is found again below.
     let model_before = trial.model.state();
+    // A flange redefined keeps the pick rule it was made with, unless an edge of it was picked
+    // again (#34762): the window sends back the points of the edges it was given, so a point that
+    // is not one of them is a new pick, and opening the window and accepting it changes nothing.
+    let keep_pick_rule = match &old.kind {
+        FeatureKind::SheetFlange { edges: stored, pick_rule, .. } if cid == "sheet.flange" => {
+            let sent = params.get("edges").and_then(Value::as_array);
+            let same = sent.is_some_and(|sent| {
+                sent.len() == stored.len()
+                    && sent.iter().zip(stored).all(|(item, e)| {
+                        let point = item.get("point").unwrap_or(item);
+                        crate::params::vec3(point).is_some_and(|p| p.dist(e.point.0) < 1e-9)
+                    })
+            });
+            same.then_some(*pick_rule)
+        }
+        _ => None,
+    };
     // An Edge Flange's window sends back the points its edges were picked at. A change before
     // the flange may have moved those edges (a sketch dimension): the rebuild finds them by their
     // names, and so does an edit that sends the same points (#31498). A point the edit moved is
@@ -5149,6 +5166,7 @@ fn redefine(s: &mut Session, p: &Value) -> Result<Value> {
         parameters.remove("name");
     }
     trial.redefining = Some(id);
+    trial.redefine_pick_rule = keep_pick_rule;
     // A fillet or chamfer is built once, in place, by the trial's evaluation below: its
     // constructor only makes the feature (its picks are read from the model before it), instead
     // of also building a temporary copy that is thrown away (the round built twice per edit).
@@ -5165,6 +5183,7 @@ fn redefine(s: &mut Session, p: &Value) -> Result<Value> {
     };
     trial.construct_only = false;
     trial.redefining = None;
+    trial.redefine_pick_rule = None;
     let r = r?;
     let made = r.get("feature").and_then(Value::as_u64).ok_or_else(|| match r.get("occurrences") {
         // A pattern of picked placements adds them again once and keeps no feature (#22942).

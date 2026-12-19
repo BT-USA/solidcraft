@@ -1463,6 +1463,33 @@ fn designs_saved_before_the_covering_end_pick_reopen_as_they_were() {
     }
 }
 
+/// A flange keeps the pick rule it was made with when its height alone is changed (#34762): a
+/// design saved before the covering end pick, its last flange redefined with the same pick and a
+/// new height, finds the same edge and saves no rule. A flange drawn with its profile sketch is
+/// picked, named and built by the covering end rule like a plain one, and saves it.
+#[test]
+fn a_flange_keeps_its_pick_rule_when_only_its_height_changes() {
+    let bytes = include_bytes!("../tests/fixtures/sheet-lap-end-halfway-pick/right-offset-0.sc");
+    let mut s = Session::new(solidcraft_doc::Document::from_json(std::str::from_utf8(bytes).unwrap_or("")).unwrap_or_else(|e| panic!("{e}")));
+    let id = s.doc.find_feature("EdgeFlange3").unwrap_or_else(|| panic!("no EdgeFlange3")).id;
+    let names = s.doc.feature(id).map(|f| f.edge_names.clone());
+    let params = json!({"edges": [[99, 0, 12]], "height": 12, "angle": 90, "radius": 2, "position": "outside"});
+    run(&mut s, "timeline.redefine", json!({"feature": id, "command": "sheet.flange", "params": params}));
+    assert_eq!(s.doc.feature(id).map(|f| f.edge_names.clone()), names, "the redefined flange finds another edge");
+    assert!(!s.doc.to_json().contains("pick_rule"), "a legacy flange gained a pick rule when its height changed");
+    // A pick moved by the redefine is a new pick, and finds its edge by the covering end.
+    let moved = json!({"edges": [[99.5, 0, 12]], "height": 12, "angle": 90, "radius": 2, "position": "outside"});
+    run(&mut s, "timeline.redefine", json!({"feature": id, "command": "sheet.flange", "params": moved}));
+    assert!(s.doc.to_json().contains("\"pick_rule\": \"covering_end\""), "a flange picked again saves the new rule");
+
+    let t = TEST.thickness;
+    let mut s = Session::default();
+    rule(&mut s, "Test", t, TEST.k_factor, TEST.bend_radius, TEST.gap);
+    lapped_plate_in_active_component(&mut s, t, 0.0);
+    run(&mut s, "sheet.flange", json!({"edges": [[0.5, 0, 12]], "height": 10, "profile_sketch": true}));
+    assert!(s.doc.to_json().contains("\"pick_rule\": \"covering_end\""), "a flange with a profile sketch saves its rule");
+}
+
 /// A plate 100 x 60 x `t` at `x` thickened in the active component, its front flange covering the
 /// side one at its left corner (a lap that grows past the plate): the lapped corner of the tests
 /// of #34762, whose lap end is picked at (`x` + 1, 0, 12).

@@ -285,6 +285,30 @@ impl Rigid3 {
         }
     }
 
+    /// The most the computed height of a pick `p` above a panel's face can differ from its exact value
+    /// (mm), for the placement `place` as stored (#34762). Its inverse takes the height as
+    /// `((c.x p.x + c.y p.y) + c.z p.z) + shift` where `c` is the placement's stored Z axis, because
+    /// `Rigid3::inverse` transposes the turn (`place.z.x`, `place.z.y`, `place.z.z`: stored values, not assumed to be at most 1) and `shift`
+    /// is `-((c.x s.x + c.y s.y) + c.z s.z)` for the placement's shift `s`. Each is a sum of three
+    /// products, three roundings deep, and one more rounding joins them: by the standard bound each is
+    /// off by at most `g4` times the sum of the sizes of its terms, `g4 = 4u / (1 - 4u)` with
+    /// `u = EPSILON / 2` one rounding, and `g4 <= 5u` for such `u`. So the error is at most
+    /// `5u * S` for `S = sum |c_i p_i| + sum |c_i s_i|`. `S` itself is six products and five sums of
+    /// non-negative terms, so computed it is within a factor `1 - g6` of its value (`g6 <= 7u`):
+    /// `S_true <= S / (1 - 7u) <= S (1 + 14u)`. Telling a height from halfway then rounds one
+    /// difference, by `1 + u`: a computed distance from halfway greater than this bound, times
+    /// `1 + u`, is a true distance greater than the error. `5u (1 + 14u)(1 + u) <= 5u (1 + 16u)`.
+    /// What the placement's stored numbers differ from the panel's true position by is not in it.
+    #[must_use]
+    pub fn height_rounding(&self, p: Vec3) -> f64 {
+        let place = self;
+        let u = f64::EPSILON / 2.0;
+        let (z, s) = (place.z, place.shift);
+        let size: f64 = ((z.x * p.x).abs() + (z.y * p.y).abs() + (z.z * p.z).abs())
+            + ((z.x * s.x).abs() + (z.y * s.y).abs() + (z.z * s.z).abs());
+        5.0 * u * size * (1.0 + 16.0 * u)
+    }
+
     /// The motion undone.
     #[must_use]
     pub fn inverse(&self) -> Rigid3 {

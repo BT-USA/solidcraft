@@ -1490,6 +1490,9 @@ pub struct Session {
     redo_watch: Option<RedoWatch>,
     /// The feature whose constructor is running in a timeline.redefine trial.
     redefining: Option<u64>,
+    /// The pick rule a flange redefined in the trial keeps, when no edge of it was picked again
+    /// (#34762); None when one was, so the flange finds its edges by the rule of a new pick.
+    redefine_pick_rule: Option<solidcraft_doc::PickRule>,
     /// A blend constructor running inside timeline.redefine only makes its feature: the trial
     /// builds the edited feature itself at its own place right after, so building the
     /// constructor's temporary copy too would build the same round twice.
@@ -2704,6 +2707,7 @@ impl Session {
             redo: Vec::new(),
             redo_watch: None,
             redefining: None,
+            redefine_pick_rule: None,
             construct_only: false,
             active_sketch: None,
             sketching_view: None,
@@ -6477,6 +6481,7 @@ impl Session {
             redo: Vec::new(),
             redo_watch: Some(redo_watch),
             redefining: None,
+            redefine_pick_rule: self.redefine_pick_rule,
             construct_only: false,
             active_sketch: self.active_sketch,
             sketching_view: self.sketching_view,
@@ -6727,6 +6732,7 @@ impl Session {
             redo: Vec::new(),
             redo_watch: None,
             redefining: None,
+            redefine_pick_rule: self.redefine_pick_rule,
             construct_only: false,
             active_sketch: None,
             sketching_view: None,

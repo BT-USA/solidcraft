@@ -4,4 +4,5 @@
 //! saved only when it is `covering_end`; an older design has none, which reads `legacy`, and its
 //! flanges keep finding the edges they were built on, however the design is saved again. The last
 //! release opens a design with it with a warning that a newer SolidCraft saved it: it ignores the
-//! key, so those flanges find their edges as before.
+//! key, so those flanges find their edges as before, and keeps it as it saves again, so the flanges
+//! read `covering_end` once more when the design is opened here.

@@ -1471,9 +1471,12 @@ pub(super) fn add_feature_in(s: &mut Session, p: &Value, kind: FeatureKind, worl
     let mut kind = kind;
     reverse_construction(p, &mut kind)?;
     // The bodies before the feature, to say which ones it changed or removed.
-    // A flange picked now finds its edge by the covering end (#34762), and saves that.
-    if let FeatureKind::SheetFlange { pick_rule, profile: None, .. } = &mut kind {
-        *pick_rule = solidcraft_doc::PickRule::CoveringEnd;
+    // A flange picked now finds its edge by the covering end (#34762), and saves that. One being
+    // redefined keeps the rule it was made with, so that a change of height alone does not move
+    // its pick, and a flange drawn with its profile sketch names the same edge as the sketch.
+    if let FeatureKind::SheetFlange { pick_rule, .. } = &mut kind {
+        let kept = s.redefine_pick_rule;
+        *pick_rule = kept.unwrap_or(solidcraft_doc::PickRule::CoveringEnd);
     }
     let before = s.model.state();
     // Commands speak world coordinates; the feature is authored in the active component.
@@ -1498,10 +1501,11 @@ pub(super) fn add_feature_in(s: &mut Session, p: &Value, kind: FeatureKind, worl
             )
         }
         // Sheet metal edges are named by the sheet model.
-        FeatureKind::SheetFlange { edges, body, .. } => {
+        FeatureKind::SheetFlange { edges, body, pick_rule, .. } => {
             let points: Vec<_> = edges.iter().map(|e| e.point).collect();
-            if let Some(lap) =
-                solidcraft_doc::sheet::halfway_lap_end_pick(&s.doc, &s.model.state(), body, s.active_component, &solidcraft_doc::plain(&points))
+            if *pick_rule == solidcraft_doc::PickRule::CoveringEnd
+                && let Some(lap) =
+                    solidcraft_doc::sheet::halfway_lap_end_pick(&s.doc, &s.model.state(), body, s.active_component, &solidcraft_doc::plain(&points))
             {
                 return Err(bad(
                     "sheet.flange",
@@ -1518,7 +1522,7 @@ pub(super) fn add_feature_in(s: &mut Session, p: &Value, kind: FeatureKind, worl
                     body,
                     s.active_component,
                     &solidcraft_doc::plain(&points),
-                    solidcraft_doc::PickRule::CoveringEnd,
+                    *pick_rule,
                 ),
             )
         }
