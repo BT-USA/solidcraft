@@ -507,8 +507,9 @@ pub enum Error {
         needed: f64,
         /// A tolerance below which the merged vertex reaches no vertex it does not bound:
         /// anything below it fits, nothing at it. `None` where no tolerance fits (a vertex it
-        /// would reach is closer than its own tolerance), and `needed` may be any number the
-        /// kernel measured, not finite included.
+        /// would reach is closer than its own tolerance). `needed` may be any number the
+        /// kernel measured, not finite included: the message then says only that the merged
+        /// tolerance cannot be measured, and claims no reach and no fitting tolerance.
         fits_below: Option<f64>,
     },
     /// A record the conversion cannot carry to the kernel, and why.
@@ -1953,17 +1954,17 @@ impl std::fmt::Display for Error {
                 solidcore::error::boolean::BooleanFailure::RESULT_BOUNDS_NO_MATERIAL,
             ),
             Error::MergedVertexReaches { needed, fits_below } => match fits_below {
+                // a measure that is not finite covers nothing: no reach, no nearby corner and
+                // no tolerance that would fit is claimed
+                _ if !needed.is_finite() => f.write_str(
+                    "two corners within the tolerance of each other would merge into one whose \
+                     tolerance cannot be measured",
+                ),
                 Some(below) => write!(
                     f,
                     "two corners within the tolerance of each other would merge into one that \
                      needs a tolerance of {needed:e} to cover them and so reaches a corner it \
                      does not bound; a tolerance below {below:e} would not"
-                ),
-                // a measure that is not finite covers nothing, and says nothing of what is near
-                None if !needed.is_finite() => f.write_str(
-                    "two corners within the tolerance of each other would merge into one whose \
-                     tolerance cannot be measured, so it reaches a corner it does not bound, \
-                     and no tolerance avoids that",
                 ),
                 None => write!(
                     f,
@@ -2411,13 +2412,20 @@ mod named_primitive_refusal_tests {
             let named = Error::MergedVertexReaches { needed, fits_below };
             assert!(!named.is_generic_kernel_failure());
             let said = named.to_string();
-            assert!(
+            // a reach, and a tolerance that fits, are only claimed where a size was measured
+            assert_eq!(
                 said.contains("reaches a corner it does not bound"),
+                needed.is_finite(),
                 "{said}"
             );
             assert_eq!(
                 said.contains("a tolerance below"),
-                fits_below.is_some(),
+                fits_below.is_some() && needed.is_finite(),
+                "{said}"
+            );
+            assert_eq!(
+                said.contains("cannot be measured"),
+                !needed.is_finite(),
                 "{said}"
             );
             // a nearby corner is only claimed where a size was measured
