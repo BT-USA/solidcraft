@@ -1,0 +1,1 @@
+offset: a shell whose offset strip of a pad's side, cut thin by a drilled hole, turns inside out is closed around the hole (the strip, the faces across it and the section inside the hole are dropped and the loops around the hole closed on its circle) where it was refused (#34938)
