@@ -5247,6 +5247,52 @@ fn straight_regions_are_told_apart_exactly_edge_by_edge() {
     assert!(apart(&base, &sq(10.0, 0.0, 20.0, 10.0)));
 }
 
+/// `pts` with the loop listed from its `from`th corner.
+fn started_at(pts: &[Point2], from: usize) -> Vec<Point2> {
+    pts.iter()
+        .cycle()
+        .skip(from)
+        .take(pts.len())
+        .copied()
+        .collect()
+}
+
+#[test]
+fn cut_points_a_few_units_apart_far_along_an_edge_stay_apart_from_every_start() {
+    use super::profile::regions_share_no_area;
+    // A long bottom edge with corners of the other region at 0, d and 2d: each is a whole number
+    // of ulps from the far end, which is more than 2^29 away, so measured from that end the three
+    // are one number. The triangle's side along the edge runs the opposite way: they only touch.
+    let d = 1.0 / f64::from(1_u32 << 26);
+    let far = f64::from(1_u32 << 29);
+    let rect = [p(-far, 0.0), p(2.0 * d, 0.0), p(2.0 * d, 1.0), p(-far, 1.0)];
+    let tri = [p(0.0, 0.0), p(d / 2.0, -d), p(d, 0.0)];
+    for flip in [false, true] {
+        for from_rect in 0..rect.len() {
+            for from_tri in 0..tri.len() {
+                let (mut r, mut t) = (started_at(&rect, from_rect), started_at(&tri, from_tri));
+                if flip {
+                    r.reverse();
+                    t.reverse();
+                }
+                let region = |pts: &[Point2]| Region2 {
+                    outer: polygon(pts),
+                    holes: vec![],
+                };
+                let (r, t) = (region(&r), region(&t));
+                assert!(
+                    regions_share_no_area(std::slice::from_ref(&r), std::slice::from_ref(&t)),
+                    "flip {flip}, rectangle from {from_rect}, triangle from {from_tri}"
+                );
+                assert!(
+                    regions_share_no_area(std::slice::from_ref(&t), std::slice::from_ref(&r)),
+                    "flip {flip}, triangle from {from_tri}, rectangle from {from_rect}"
+                );
+            }
+        }
+    }
+}
+
 /// A region of `edges` straight edges: a zigzag along the top, `x0` the left end.
 fn zigzag(edges: usize, x0: f64) -> Region2 {
     let n = edges.saturating_sub(2);

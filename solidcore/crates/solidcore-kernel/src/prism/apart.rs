@@ -198,15 +198,22 @@ fn shares_from(from: &[Edge], into: &[Edge]) -> Option<bool> {
                 }
             }
         }
-        // along the edge, from its start; the corners are on its line, so one coordinate orders them
-        let along = |w: &Point2| {
-            if (q.x - p.x).abs() >= (q.y - p.y).abs() {
-                (w.x - p.x) * (q.x - p.x).signum()
-            } else {
-                (w.y - p.y) * (q.y - p.y).signum()
-            }
+        // along the edge, from its start. The corners lie exactly on its line, so the coordinate
+        // that changes most along it orders them; compared as stored, since a difference from the
+        // start rounds corners far from it onto one number
+        let up = if (q.x - p.x).abs() >= (q.y - p.y).abs() {
+            (q.x >= p.x, true)
+        } else {
+            (q.y >= p.y, false)
         };
-        cuts.sort_by(|m, n| along(m).total_cmp(&along(n)));
+        cuts.sort_by(|m, n| {
+            let (a, b) = if up.1 { (m.x, n.x) } else { (m.y, n.y) };
+            if up.0 {
+                a.total_cmp(&b)
+            } else {
+                b.total_cmp(&a)
+            }
+        });
         cuts.dedup();
         for (&s, &t) in cuts.iter().zip(cuts.iter().skip(1)) {
             match place(s, t, (p, q), into)? {
