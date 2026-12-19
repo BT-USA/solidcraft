@@ -647,9 +647,8 @@ fn attempt(
 /// ([`touches_itself`]) are those of two wedges that did not touch as given, and no pair of them
 /// is right. The corners of those given edges are held where they are, joining only an exact
 /// copy, so the mesh stays as given and its thin facets keep their area. `None` when there is no
-/// such edge or the weld made again is not better: a facet given with a held corner must keep
-/// three corners, no edge may be left open that the first weld left closed, and the crowded
-/// edges must be fewer.
+/// such edge or the weld made again is not as given at the tips: every facet given with a held
+/// corner must keep three corners, and every edge of those facets must have exactly two.
 type Welded = ((Vec<V3>, Vec<Tri>), Vec<u32>);
 
 fn apart_tips(
@@ -725,11 +724,26 @@ fn apart_tips(
         let [x, y, z] = t.map(to);
         !touches || flat || (x != y && y != z && z != x)
     });
-    let (before, after) = (edge_uses(tris), edge_uses(&tris2));
-    let count =
-        |uses: &HashMap<(u32, u32), u32>, n: u32| uses.values().filter(|u| **u == n).count();
-    let crowded = |uses: &HashMap<(u32, u32), u32>| uses.values().filter(|u| **u > 2).count();
-    if kept && count(&after, 1) <= count(&before, 1) && crowded(&after) < crowded(&before) {
+    // Every edge of a facet with a held corner is closed: two facets, never one or three. Totals
+    // over the mesh would let a closed edge open elsewhere make up for one this closes.
+    let after = edge_uses(&tris2);
+    let closed = exact
+        .iter()
+        .filter(|t| {
+            t.iter().any(|c| {
+                positions
+                    .get(*c as usize)
+                    .is_some_and(|p| held.contains(&held_bits(*p)))
+            })
+        })
+        .map(|t| t.map(to))
+        .filter(|[a, b, c]| a != b && b != c && c != a)
+        .all(|t| {
+            sides(t)
+                .iter()
+                .all(|(a, b)| after.get(&key(*a, *b)) == Some(&2))
+        });
+    if kept && closed {
         Ok(Some(((points2, tris2), became2)))
     } else {
         Ok(None)
