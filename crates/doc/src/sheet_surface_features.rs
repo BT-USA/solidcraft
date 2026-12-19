@@ -871,8 +871,9 @@ impl SurfaceSheet {
         }
         let dev = self.develop().map_err(|e| DocError::Invalid(e.to_string()))?;
         // The panels' pieces (their trims and the sheet's cuts taken from them) are costly to make
-        // and only ever lie inside the panels' own outlines: where no pair's boxes, taken from
-        // those outlines, meet, nothing passes through anything and the pieces are not made.
+        // and only ever lie inside the panels' own outlines plus the outlines of the bends at
+        // them (a tab rides its bend's zone): where no pair's boxes, taken from those, meet,
+        // nothing passes through anything and the pieces are not made.
         let rough = self.corner_panel_boxes(&dev)?;
         let near = |a: usize, b: usize| match (rough.get(a).copied().flatten(), rough.get(b).copied().flatten()) {
             (Some(a), Some(b)) => a.meets(&b),
