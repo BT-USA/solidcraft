@@ -159,7 +159,7 @@ use crate::math::{max2, max3, min2, Point3, BIG_DOUBLE, EFF_ZERO_SQRT};
 use crate::nurbs::b_spline_surface_n_lib::p2::OrientType;
 use crate::nurbs::math::gamma;
 use crate::surface::surface::p2::TsectCurveType;
-use crate::topology::brep::validation::spatial::SpatialIndex;
+use crate::topology::brep::validation::spatial::{SpatialIndex, Under};
 use crate::topology::proto_topology::p3::Mates;
 use crate::topology::proto_topology::{
     ProtoBrep, ProtoEdgeId, ProtoTopologyManager, ProtoVertexId,
@@ -1765,7 +1765,7 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         let mut intersections = Vec::new();
         // Not upstream: each face's edge piece boxes and control net span boxes, made the
         // first time a pair asks (`chords_apart`, `spans_apart`).
-        let mut edge_pieces: std::collections::BTreeMap<O, Option<Vec<Extent3d>>> =
+        let mut edge_pieces: std::collections::BTreeMap<O, Option<FacePieces>> =
             std::collections::BTreeMap::new();
         let mut span_boxes: std::collections::BTreeMap<O, Option<Vec<Extent3d>>> =
             std::collections::BTreeMap::new();
@@ -1866,13 +1866,15 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
                                 if let std::collections::btree_map::Entry::Vacant(slot) =
                                     edge_pieces.entry(f)
                                 {
-                                    slot.insert(edge_piece_boxes(k, &*brep, f));
+                                    slot.insert(
+                                        edge_piece_boxes(k, &*brep, f).map(FacePieces::new),
+                                    );
                                 }
                             }
                             if let (Some(Some(e1)), Some(Some(e2))) =
                                 (edge_pieces.get(&f1), edge_pieces.get(&f2))
                             {
-                                if chords_apart(e1, e2, p1, p2, tol, margin) {
+                                if chords_apart(k, e1, e2, p1, p2, tol, margin) {
                                     continue;
                                 }
                             }
@@ -3847,6 +3849,19 @@ fn edge_piece_boxes<O: ClassObject + SolutionObject + Ord>(
     (!out.is_empty()).then_some(out)
 }
 
+/// The edge piece boxes of a face ([`edge_piece_boxes`]) and a tree over them.
+struct FacePieces {
+    boxes: Vec<Extent3d>,
+    index: SpatialIndex,
+}
+
+impl FacePieces {
+    fn new(boxes: Vec<Extent3d>) -> Self {
+        let index = SpatialIndex::new(boxes.iter().copied().map(Some));
+        Self { boxes, index }
+    }
+}
+
 /// Not upstream: whether two planar faces with the edge piece boxes `edges1` and `edges2`
 /// ([`edge_piece_boxes`]) on the crossing planes `plane1` and `plane2` cannot come within
 /// `tol` of each other. A point of the first face within `margin` of the second plane lies
@@ -3856,26 +3871,56 @@ fn edge_piece_boxes<O: ClassObject + SolutionObject + Ord>(
 /// one of those parts is empty, or the two boxes lie farther than `tol` apart, the faces
 /// do not meet.
 fn chords_apart(
-    edges1: &[Extent3d],
-    edges2: &[Extent3d],
+    k: &Kernel,
+    edges1: &FacePieces,
+    edges2: &FacePieces,
     plane1: (Point3, Point3),
     plane2: (Point3, Point3),
     tol: f64,
     margin: f64,
 ) -> bool {
-    let near = |edges: &[Extent3d], plane| {
-        let mut out: Option<Extent3d> = None;
-        for b in edges {
-            if let Some(part) = clip_to_slab(b, plane, margin) {
-                out = Some(out.map_or(part, |o| o.union(&part)));
-            }
-        }
-        out
-    };
-    let (Some(near1), Some(near2)) = (near(edges1, plane2), near(edges2, plane1)) else {
+    let (Some(near1), Some(near2)) = (
+        near_slab(k, edges1, plane2, margin),
+        near_slab(k, edges2, plane1, margin),
+    ) else {
         return true;
     };
     near1.are_disjoint(&near2, tol)
+}
+
+/// The union of [`clip_to_slab`] over the boxes of `pieces`: a face of many edges is asked
+/// about by every face it pairs with, so a node of its tree wholly beside the slab, or
+/// wholly inside it, is settled without its boxes (#18061).
+fn near_slab(
+    k: &Kernel,
+    pieces: &FacePieces,
+    plane: (Point3, Point3),
+    margin: f64,
+) -> Option<Extent3d> {
+    let under = |b: &Extent3d| {
+        k.work_counters.add_slab_box_test();
+        let corners = corner_distances(b, plane);
+        if !corners.iter().all(|&(_, d)| d.is_finite()) {
+            Under::Each
+        } else if beside_slab(&corners, margin) {
+            Under::Nothing
+        } else if corners.iter().all(|&(_, d)| d.abs() <= margin) {
+            Under::Whole
+        } else {
+            Under::Each
+        }
+    };
+    let clip = |b: &Extent3d| {
+        k.work_counters.add_slab_box_test();
+        clip_to_slab(b, plane, margin)
+    };
+    let mut out = pieces.index.union_of_parts(under, clip);
+    for &i in pieces.index.unbounded() {
+        if let Some(part) = pieces.boxes.get(i).and_then(clip) {
+            out = Some(out.map_or(part, |o| o.union(&part)));
+        }
+    }
+    out
 }
 
 /// The point and unit normal of `surface` when it is a plane with a finite normal.
@@ -3889,11 +3934,11 @@ fn plane_of(surface: &crate::surface::surface::p2::Surface) -> Option<(Point3, P
     (finite(origin) && finite(n)).then_some((origin, n))
 }
 
-/// The box around the part of `b` within `margin` of the plane through `origin` with unit
-/// normal `n`: the corners of `b` inside that slab and the points where the edges of `b`
-/// cross its two sides. `None` when no part of `b` is in the slab.
-fn clip_to_slab(b: &Extent3d, (origin, n): (Point3, Point3), margin: f64) -> Option<Extent3d> {
-    let corner = |c: usize| {
+/// The corners of `b` and each one's signed distance from the plane through `origin` with
+/// unit normal `n`. Each step of a distance is monotone in each coordinate, rounding too,
+/// so those of a box inside `b` lie between these.
+fn corner_distances(b: &Extent3d, (origin, n): (Point3, Point3)) -> [(Point3, f64); 8] {
+    std::array::from_fn(|c| {
         let at = |axis: usize| {
             if c >> axis & 1 == 0 {
                 b.min_at(axis)
@@ -3901,16 +3946,29 @@ fn clip_to_slab(b: &Extent3d, (origin, n): (Point3, Point3), margin: f64) -> Opt
                 b.max_at(axis)
             }
         };
-        Point3::new(at(0), at(1), at(2))
-    };
-    let corners: Vec<(Point3, f64)> = (0..8)
-        .map(|c| (corner(c), (corner(c) - origin).dot(n)))
-        .collect();
+        let p = Point3::new(at(0), at(1), at(2));
+        (p, (p - origin).dot(n))
+    })
+}
+
+/// Whether every corner lies beyond the same side of the slab.
+fn beside_slab(corners: &[(Point3, f64); 8], margin: f64) -> bool {
+    corners.iter().all(|&(_, d)| d > margin) || corners.iter().all(|&(_, d)| d < -margin)
+}
+
+/// The box around the part of `b` within `margin` of the plane through `origin` with unit
+/// normal `n`: the corners of `b` inside that slab and the points where the edges of `b`
+/// cross its two sides. `None` when no part of `b` is in the slab.
+fn clip_to_slab(b: &Extent3d, (origin, n): (Point3, Point3), margin: f64) -> Option<Extent3d> {
+    let corners = corner_distances(b, (origin, n));
     if corners
         .iter()
         .any(|(p, d)| !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite() && d.is_finite()))
     {
         return Some(*b);
+    }
+    if beside_slab(&corners, margin) {
+        return None;
     }
     let mut out: Option<Extent3d> = None;
     let mut add = |p: Point3| match &mut out {
@@ -4086,5 +4144,73 @@ mod tests {
         assert!(stage.is_defect() && stage.is_status_answer());
         let port = coincidence_unresolved(SolidError::PreparationRequired { operation: "glue" });
         assert!(port.is_port_failure() && !port.is_status_answer());
+    }
+
+    /// The box of the boxes' parts near the plane, box by box.
+    fn each_box(boxes: &[Extent3d], plane: (Point3, Point3), margin: f64) -> Option<Extent3d> {
+        boxes
+            .iter()
+            .filter_map(|b| clip_to_slab(b, plane, margin))
+            .reduce(|a, b| a.union(&b))
+    }
+
+    fn corners_of(b: Option<Extent3d>) -> Option<[f64; 6]> {
+        b.map(|b| [0, 1, 2, 3, 4, 5].map(|i| if i < 3 { b.min_at(i) } else { b.max_at(i - 3) }))
+    }
+
+    fn assert_tree_matches(boxes: &[Extent3d], plane: (Point3, Point3), margin: f64) {
+        let k = Kernel::default();
+        let pieces = FacePieces::new(boxes.to_vec());
+        assert_eq!(
+            corners_of(near_slab(&k, &pieces, plane, margin)),
+            corners_of(each_box(boxes, plane, margin)),
+            "{plane:?} {margin}"
+        );
+    }
+
+    #[test]
+    fn the_tree_of_edge_boxes_finds_the_same_part_near_a_plane_as_each_box_does() {
+        let boxes: Vec<Extent3d> = (0..400_u32)
+            .map(|i| {
+                let lo = Point3::new(f64::from(i % 20), f64::from(i / 20), f64::from(i % 3));
+                Extent3d::from_points(lo, lo + Point3::new(0.5, 0.25, 0.0))
+            })
+            .collect();
+        let normals = [
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(-1.0, 0.0, 0.0),
+            Point3::new(0.6, 0.8, 0.0),
+            Point3::new(-0.6, 0.0, 0.8),
+        ];
+        for n in normals {
+            // through the boxes, along their sides, at a side of the slab, and beyond
+            for at in [-30.0, -0.5, 0.0, 0.5, 7.0, 7.25, 19.5, 40.0] {
+                for margin in [0.0, 0.5, 3.0, 100.0] {
+                    assert_tree_matches(&boxes, (Point3::new(at, at, at), n), margin);
+                }
+            }
+        }
+    }
+
+    /// A node whose distances overflow says nothing about the boxes under it: the far one
+    /// comes back whole, and the near one is left out.
+    #[test]
+    fn a_tree_node_whose_distances_overflow_is_asked_box_by_box() {
+        let point =
+            |x: f64| Extent3d::from_points(Point3::new(x, 0.0, 0.0), Point3::new(x, 0.0, 0.0));
+        let boxes = [point(0.0), point(1e308)];
+        let plane = (Point3::new(-1e308, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0));
+        assert_eq!(
+            corners_of(each_box(&boxes, plane, 1.0)),
+            corners_of(Some(point(1e308)))
+        );
+        assert_tree_matches(&boxes, plane, 1.0);
+        // one box each side of the slab, and one touching it
+        let apart = [point(-5.0), point(5.0), point(1.0)];
+        assert_tree_matches(
+            &apart,
+            (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)),
+            1.0,
+        );
     }
 }

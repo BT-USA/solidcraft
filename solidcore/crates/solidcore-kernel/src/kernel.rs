@@ -251,7 +251,7 @@ impl Caches {
 }
 
 /// How many counters [`WorkCounters`] holds.
-const COUNTERS: usize = 83;
+const COUNTERS: usize = 84;
 
 /// Counts taken from a kernel's [`WorkCounters`] ([`WorkCounters::take_counted`]): each
 /// counter that was not zero, by its place in the struct, with its count. Kept per answer
@@ -354,6 +354,7 @@ pub struct WorkCounters {
     boundary_solve_cache_copies: Cell<u64>,
     derived_cache_tree_builds: Cell<u64>,
     face_trim_domains: Cell<u64>,
+    slab_box_tests: Cell<u64>,
 }
 
 impl WorkCounters {
@@ -1047,6 +1048,14 @@ impl WorkCounters {
         self.face_trim_domains.get()
     }
 
+    /// Boxes whose distances to a plane were worked out to tell whether two planar faces on
+    /// crossing planes come near (`chords_apart`): grows about with the faces paired, not
+    /// with their number times the edges of a face they all meet (#18061).
+    #[must_use]
+    pub fn slab_box_tests(&self) -> u64 {
+        self.slab_box_tests.get()
+    }
+
     /// Zeroes every count (`SmWorkCounters::Reset`).
     pub fn reset(&self) {
         self.face_pairs.set(0);
@@ -1132,6 +1141,7 @@ impl WorkCounters {
         self.boundary_solve_cache_copies.set(0);
         self.derived_cache_tree_builds.set(0);
         self.face_trim_domains.set(0);
+        self.slab_box_tests.set(0);
     }
 
     /// Counts one solve of an edge curve's tight box.
@@ -1452,6 +1462,12 @@ impl WorkCounters {
             .set(self.face_trim_domains.get().saturating_add(1));
     }
 
+    /// Counts one box measured against a slab.
+    pub(crate) fn add_slab_box_test(&self) {
+        self.slab_box_tests
+            .set(self.slab_box_tests.get().saturating_add(1));
+    }
+
     /// Counts one evaluation of a mass-property iso-curve integrand.
     pub(crate) fn add_mass_iso_evaluation(&self) {
         self.mass_iso_evaluations
@@ -1551,6 +1567,7 @@ impl WorkCounters {
             boundary_solve_cache_copies,
             derived_cache_tree_builds,
             face_trim_domains,
+            slab_box_tests,
         } = self;
         [
             face_pairs,
@@ -1636,6 +1653,7 @@ impl WorkCounters {
             boundary_solve_cache_copies,
             derived_cache_tree_builds,
             face_trim_domains,
+            slab_box_tests,
         ]
     }
 

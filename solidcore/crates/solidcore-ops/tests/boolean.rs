@@ -15833,3 +15833,61 @@ fn a_wedge_a_hair_steep_is_cut_or_empty_never_refused() {
         }
     }
 }
+
+/// A prism whose ends are star polygons of `n` edges, between two heights.
+fn star_prism(n: u32, start: f64, end: f64) -> Body {
+    let points: Vec<Vec2> = (0..n)
+        .map(|i| {
+            let r = if i % 2 == 0 { 20.0 } else { 19.5 };
+            let (s, c) = det::sin_cos(TAU * f64::from(i) / f64::from(n));
+            Vec2::new(r * c, r * s)
+        })
+        .collect();
+    let region = Region2 {
+        outer: Loop2::polygon(&points),
+        holes: vec![],
+    };
+    extrude_planar_regions(&Plane::XY, &[region], start, end).unwrap()
+}
+
+/// Joining a prism onto a face of many edges: the face meets every face of the other body,
+/// and each such pair once measured every edge of it against the other's plane, so the
+/// boxes measured grew with the square of the edges (#18061).
+#[test]
+fn a_join_on_a_face_of_many_edges_does_not_measure_every_edge_for_every_face() {
+    all_fixes();
+    let tests_of = |n: u32| {
+        let mut k = solidcore::Kernel {
+            fixes: solidcore::kernel::UpstreamFixes::all(),
+            ..solidcore::Kernel::default()
+        };
+        let lower = star_prism(n, 0.0, 10.0).to_record().unwrap().0;
+        let upper = star_prism(n, 10.0, 12.0).to_record().unwrap().0;
+        let (x, _) = solidcore_convert::brep::to_kernel(&mut k, &lower, true).unwrap();
+        let (y, _) = solidcore_convert::brep::to_kernel(&mut k, &upper, true).unwrap();
+        let before = k.work_counters.slab_box_tests();
+        solidcore::boolean::api_brep::boolean_union(&mut k, x, y).unwrap();
+        k.work_counters.slab_box_tests() - before
+    };
+    let (small, large) = (tests_of(100), tests_of(800));
+    // eight times the edges: eight times the pairs, each with a short walk down a tree of
+    // boxes, where the square is sixty-four times
+    assert!(small > 0, "no pair was measured");
+    assert!(
+        large < 20 * small,
+        "{small} boxes at 100 edges, {large} at 800"
+    );
+}
+
+/// How long the join of #18061 takes as the star grows; run by hand, in an optimised build.
+#[test]
+#[ignore = "a timing, run by hand"]
+fn timing_of_a_join_on_a_face_of_many_edges() {
+    all_fixes();
+    for n in [1000, 4000, 8000] {
+        let (lower, upper) = (star_prism(n, 0.0, 10.0), star_prism(n, 10.0, 12.0));
+        let started = std::time::Instant::now();
+        boolean(lower, upper, BooleanOp::Union).unwrap().unwrap();
+        println!("{n} edges: {:.1} s", started.elapsed().as_secs_f64());
+    }
+}

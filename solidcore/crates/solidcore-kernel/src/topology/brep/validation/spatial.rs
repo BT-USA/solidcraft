@@ -14,6 +14,16 @@ struct Node {
     entries: Vec<usize>,
 }
 
+/// What [`SpatialIndex::union_of_parts`] takes of the boxes under one node.
+pub(crate) enum Under {
+    /// No part of any of them.
+    Nothing,
+    /// All of each.
+    Whole,
+    /// Ask further down.
+    Each,
+}
+
 pub(crate) struct SpatialIndex {
     entries: Vec<Entry>,
     nodes: Vec<Node>,
@@ -129,6 +139,49 @@ impl SpatialIndex {
         result.sort_unstable();
         result
     }
+    /// The ordinals of the boxes left out of the tree (none, or not finite).
+    pub(crate) fn unbounded(&self) -> &[usize] {
+        &self.unbounded
+    }
+
+    /// The union of `part` over the boxes of the tree, without going below a node `under`
+    /// settles: the node's box is the union of the boxes under it, so it stands for all of
+    /// them when `part` of each is the whole box.
+    pub(crate) fn union_of_parts(
+        &self,
+        under: impl Fn(&Extent3d) -> Under,
+        part: impl Fn(&Extent3d) -> Option<Extent3d>,
+    ) -> Option<Extent3d> {
+        let mut out: Option<Extent3d> = None;
+        let mut add = |b: Extent3d| out = Some(out.map_or(b, |o| o.union(&b)));
+        let mut pending = Vec::new();
+        if !self.nodes.is_empty() {
+            pending.push(0);
+        }
+        while let Some(i) = pending.pop() {
+            let Some(n) = self.nodes.get(i) else {
+                continue;
+            };
+            match under(&n.bbox) {
+                Under::Nothing => {}
+                Under::Whole => add(n.bbox),
+                Under::Each => {
+                    if let Some((left, right)) = n.children {
+                        pending.push(right);
+                        pending.push(left);
+                    } else {
+                        n.entries
+                            .iter()
+                            .filter_map(|&i| self.entries.get(i))
+                            .filter_map(|e| part(&e.bbox))
+                            .for_each(&mut add);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub(crate) fn boxes_in_box(&self, bbox: &Extent3d, tol: f64) -> Vec<usize> {
         if !finite(bbox) || !tol.is_finite() || tol < 0.0 {
             return (0..self.len).collect();
