@@ -5417,7 +5417,7 @@ fn an_edge_the_weld_makes_is_not_kept_as_one_the_surface_touches_itself_along() 
     assert_eq!(r.report.pinched_edges, 0, "{:?}", r.report);
     // Nor does a facet given twice, or all but twice, make the weld's edge the surface's own.
     let (mut points, mut triangles) = waisted(0.0005);
-    points.push([4.0, 1.0, 1.0001]);
+    points.push([4.0, 3.0, 1.0001]);
     for (again, extra) in [[3, 14, 13], [3, 20, 13]].into_iter().enumerate() {
         triangles.push(extra);
         let r = repair(&points, &triangles, NEVER).unwrap();
