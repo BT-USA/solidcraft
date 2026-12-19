@@ -648,8 +648,13 @@ fn attempt(
 /// is right. The corners of those given edges are held where they are, joining only an exact
 /// copy, so the mesh stays as given and its thin facets keep their area. `None` when there is no
 /// such edge or the weld made again is not as given at the tips: every facet given with a held
-/// corner must keep three corners, and every edge of those facets must have exactly two.
+/// corner must keep three corners and every edge of those facets have exactly two, and no edge
+/// the first weld closed may be left open or crowded.
 type Welded = ((Vec<V3>, Vec<Tri>), Vec<u32>);
+
+/// A side of a facet as the first weld made it (none if the facet was gone there) and as the weld
+/// made again does.
+type Seam = (Option<(u32, u32)>, (u32, u32));
 
 fn apart_tips(
     positions: &[V3],
@@ -712,6 +717,7 @@ fn apart_tips(
     }
     let ((points2, tris2), became2) =
         weld_holding(positions, triangles, SAME_CORNER, &held).map_err(|why| weld_refused(&why))?;
+    let before = edge_uses(tris);
     let to = |c: u32| became2.get(c as usize).copied().unwrap_or(c);
     let kept = exact.iter().all(|t| {
         let touches = t.iter().any(|c| {
@@ -724,25 +730,44 @@ fn apart_tips(
         let [x, y, z] = t.map(to);
         !touches || flat || (x != y && y != z && z != x)
     });
-    // Every edge of a facet with a held corner is closed: two facets, never one or three. Totals
-    // over the mesh would let a closed edge open elsewhere make up for one this closes.
+    // Every edge of a facet with a held corner is closed: two facets, never one or three. And no
+    // edge of any facet that the first weld closed is left open or crowded by the second: the
+    // corners the held ones leave to other points can move a facet elsewhere. Totals over the
+    // mesh would let one closed edge make up for another opened.
     let after = edge_uses(&tris2);
-    let closed = exact
-        .iter()
-        .filter(|t| {
-            t.iter().any(|c| {
-                positions
-                    .get(*c as usize)
-                    .is_some_and(|p| held.contains(&held_bits(*p)))
-            })
-        })
-        .map(|t| t.map(to))
-        .filter(|[a, b, c]| a != b && b != c && c != a)
-        .all(|t| {
-            sides(t)
-                .iter()
-                .all(|(a, b)| after.get(&key(*a, *b)) == Some(&2))
+    // Each side of a facet as the first weld made it (none if the facet was gone there) and as
+    // the second does; none at all if the second weld loses the facet.
+    let seams = |t: &Tri| -> Option<Vec<Seam>> {
+        let [a, b, c] = t.map(welded);
+        let [x, y, z] = t.map(to);
+        let [p, q, r] = *t;
+        if p == q || q == r || r == p {
+            return Some(Vec::new());
+        }
+        if x == y || y == z || z == x {
+            return None;
+        }
+        let there = a != b && b != c && c != a;
+        Some(vec![
+            (there.then(|| key(a, b)), key(x, y)),
+            (there.then(|| key(b, c)), key(y, z)),
+            (there.then(|| key(c, a)), key(z, x)),
+        ])
+    };
+    let closed = exact.iter().all(|t| {
+        let held_here = t.iter().any(|c| {
+            positions
+                .get(*c as usize)
+                .is_some_and(|p| held.contains(&held_bits(*p)))
         });
+        let Some(edges) = seams(t) else {
+            return false;
+        };
+        edges.iter().all(|(first, second)| {
+            let was_closed = first.is_some_and(|e| before.get(&e) == Some(&2));
+            !(held_here || was_closed) || after.get(second) == Some(&2)
+        })
+    });
     if kept && closed {
         Ok(Some(((points2, tris2), became2)))
     } else {

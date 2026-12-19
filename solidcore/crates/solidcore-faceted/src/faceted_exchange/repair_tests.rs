@@ -5496,17 +5496,37 @@ fn a_waist_the_weld_would_close_keeps_the_volume_it_was_given() {
     let r = repair(&points, &triangles, NEVER).unwrap();
     assert!(r.report.closed(), "{:?}", r.report);
     assert_eq!((r.mesh.triangles.len(), r.report.facets_unhooked), (34, 2));
+    // A tetrahedron hanging off the two bottom points near a tip: the weld made again would join
+    // one of them to the tip and leave the other, opening the seam the first weld closed.
+    let (mut points, mut triangles) = waisted(0.0005);
+    points.extend([
+        [1.9988, 2.0, 0.0],
+        [1.9982, 2.0, 0.0],
+        [1.0, 2.0, -1.0],
+        [2.0, 1.0, -1.0],
+        [2.0, 3.0, -1.0],
+    ]);
+    triangles.extend([[20, 22, 23], [21, 23, 24], [21, 24, 22], [22, 24, 23]]);
+    let r = repair(&points, &triangles, NEVER).unwrap();
+    assert!(r.report.closed(), "{:?}", r.report);
+    assert_eq!((r.mesh.triangles.len(), r.report.facets_unhooked), (36, 2));
     // A facet through the waist as well (an edge of three), beside a clean waist further along:
     // the second weld would close one edge fewer overall, but the edge at the tips has three
     // facets, so the first weld stands for both.
     let (mut points, mut triangles) = waisted(0.0005);
+    points.extend([[2.0001, 2.0, 1.0], [1.9988, 2.0, 0.0]]);
+    for t in &mut triangles {
+        if *t == [0, 9, 8] {
+            *t = [0, 9, 21];
+        }
+    }
     triangles.push([3, 8, 1]);
     let n = points.len() as u32;
     points.extend(points.clone().iter().map(|p| [p[0] + 10.0, p[1], p[2]]));
     triangles.extend(waisted(0.0005).1.iter().map(|t| t.map(|c| c + n)));
     let r = repair(&points, &triangles, NEVER).unwrap();
     assert!(r.report.closed(), "{:?}", r.report);
-    assert_eq!((r.mesh.triangles.len(), r.report.facets_unhooked), (64, 4));
+    assert_eq!((r.mesh.triangles.len(), r.report.facets_unhooked), (66, 4));
 }
 
 #[test]
