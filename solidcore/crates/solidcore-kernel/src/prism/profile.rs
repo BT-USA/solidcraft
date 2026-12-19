@@ -1036,6 +1036,41 @@ impl Area {
 }
 
 impl Loop2 {
+    /// The same loop started at its least corner (not upstream): the segment whose start point
+    /// is least by `x`, then `y`, and where two start together the one that ends least, the
+    /// first of equals. Where a loop is listed from does not change the shape, and so does not
+    /// change what is made of it. Also the number of segments the start moved on, the segment
+    /// at `i` in the result being the one at `(i + moved) % len` of this loop.
+    #[must_use]
+    pub fn from_least_start(&self) -> (Loop2, usize) {
+        let key = |s: &Seg2| {
+            let (a, b) = (s.start(), s.end());
+            [a.x, a.y, b.x, b.y]
+        };
+        let least = |x: &[f64; 4], y: &[f64; 4]| {
+            x.iter()
+                .zip(y)
+                .map(|(p, q)| p.total_cmp(q))
+                .find(|o| o.is_ne())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        };
+        let moved = self
+            .segs
+            .iter()
+            .enumerate()
+            .min_by(|(_, x), (_, y)| least(&key(x), &key(y)))
+            .map_or(0, |(i, _)| i);
+        let segs = self
+            .segs
+            .iter()
+            .cycle()
+            .skip(moved)
+            .take(self.segs.len())
+            .copied()
+            .collect();
+        (Loop2 { segs }, moved)
+    }
+
     /// The loop run the other way.
     #[must_use]
     pub fn reversed(&self) -> Loop2 {

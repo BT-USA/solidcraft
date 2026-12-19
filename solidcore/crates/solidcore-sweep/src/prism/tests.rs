@@ -5025,6 +5025,46 @@ fn regions_overlap_only_where_they_share_area() {
     assert_eq!(regions_overlap(&sq, &inner, 0.0), None);
 }
 
+/// A loop started at its least corner is the same loop from another corner, with the number of
+/// segments it moved on: the least start point by `x`, then `y`, and of two that start together
+/// the one that ends least.
+#[test]
+fn a_loop_started_at_its_least_corner_is_the_same_loop() {
+    let corners = [p(10.0, 10.0), p(0.0, 10.0), p(0.0, 0.0), p(10.0, 0.0)];
+    let given = polygon(&corners);
+    let (loop2, moved) = given.from_least_start();
+    assert_eq!(moved, 2);
+    assert_eq!(
+        loop2,
+        polygon(&[corners[2], corners[3], corners[0], corners[1]])
+    );
+    // listing it from any corner, either way round, gives one loop back
+    for turned in [false, true] {
+        for start in 0..4 {
+            let mut c = corners.to_vec();
+            if turned {
+                c.reverse();
+            }
+            c.rotate_left(start);
+            let (l, moved) = polygon(&c).from_least_start();
+            assert_eq!(
+                l.segs[0].start(),
+                p(0.0, 0.0),
+                "turned {turned}, start {start}"
+            );
+            assert!(moved < 4);
+            let polygon = polygon(&c);
+            let at = |i: usize| polygon.segs[(i + moved) % 4];
+            assert!(
+                (0..4).all(|i| l.segs[i] == at(i)),
+                "turned {turned}, start {start}"
+            );
+        }
+    }
+    // a loop of no segments stays so
+    assert_eq!(Loop2::default().from_least_start(), (Loop2::default(), 0));
+}
+
 /// A triangle standing on the top of a band, a hair short of its corner, shares no area with it,
 /// whichever way round either is wound (the set check winds them): the boundaries part at the
 /// corner within a few `eps`, too short a stretch to hold a point of one clear beside a run of

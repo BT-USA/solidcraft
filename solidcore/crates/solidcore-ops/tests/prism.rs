@@ -3476,6 +3476,42 @@ fn planar_boolean_history_names_the_original_clipped_boundary() {
     assert!(r.holes.is_empty());
 }
 
+/// The history names an input's segments as the input listed them: the square of the test above
+/// listed from its opposite corner (the loop is read from its least corner, but the segment named
+/// is still the one at that place in the listing).
+#[test]
+fn planar_boolean_history_names_segments_as_the_input_listed_them() {
+    use solidcore_ops::prism::planar_regions_boolean_with_history;
+    use solidcore_record::{BoundaryLoop, InputBoundary};
+    all_fixes();
+    // top, left, bottom, right
+    let a = Region2 {
+        outer: Loop2::polygon(&[v(10., 10.), v(0., 10.), v(0., 0.), v(10., 0.)]),
+        holes: vec![],
+    };
+    let b = rectangle(v(5., -5.), v(15., 5.));
+    let result =
+        planar_regions_boolean_with_history(&[a], &[b], BooleanOp::Intersect, 1e-7).unwrap();
+    assert_eq!(result.len(), 1);
+    let r = &result[0];
+    assert!((area(&r.region) - 25.).abs() < 1e-9);
+    let origin = |operand, segment| {
+        Some(vec![InputBoundary {
+            operand,
+            region: 0,
+            loop_kind: BoundaryLoop::Outer,
+            segment,
+            whole: false,
+        }])
+    };
+    // (5,0)->(10,0)->(10,5)->(5,5): the first operand's bottom (listed third) and right
+    // (listed fourth), the second's top and left
+    assert_eq!(
+        r.outer,
+        vec![origin(0, 2), origin(0, 3), origin(1, 2), origin(1, 3)]
+    );
+}
+
 #[test]
 fn coincident_planar_boundaries_keep_both_operands_sources() {
     use solidcore_ops::prism::planar_regions_boolean_with_history;
@@ -4253,13 +4289,11 @@ fn a_merged_corner_refused_while_building_an_operand_is_named_with_the_kernels_c
 /// then differs from the exact union by the sliver between the side and its new end: half the
 /// corner's move times the triangle's height, never more than that move times the side's
 /// length (the bound of the merge: a merged corner moves by at most the band's inset `i`).
-/// Both orders and all four windings are tried. One build is still refused, by name: the band
-/// sharing the triangle's left corner and the triangle wound clockwise (the same pair built
-/// with the triangle wound anticlockwise; the kernel's merge depends on the loop's start).
+/// Both orders and all four windings are tried, and every one builds.
 #[test]
 fn a_merged_base_corner_costs_its_sliver_of_area_and_no_more() {
     all_fixes();
-    let (mut built, mut refused) = (0, 0);
+    let mut built = 0;
     // (height of the apex, the band's inset i, whether the band's left corner is the triangle's)
     for (height, i, shares_left) in [
         (8.0, 2.5e-5, false),
@@ -4307,14 +4341,6 @@ fn a_merged_base_corner_costs_its_sliver_of_area_and_no_more() {
                     BooleanOp::Union,
                     1e-7,
                 );
-                if shares_left && turn_triangle {
-                    assert!(
-                        matches!(out, Err(Error::MergedVertexReaches { .. })),
-                        "{what}: {out:?}"
-                    );
-                    refused += 1;
-                    continue;
-                }
                 let out = out.unwrap_or_else(|e| panic!("{what}: {e:?}"));
                 assert_eq!(out.len(), 1, "{what}: {out:?}");
                 assert!(out[0].holes.is_empty(), "{what}: {out:?}");
@@ -4335,7 +4361,98 @@ fn a_merged_base_corner_costs_its_sliver_of_area_and_no_more() {
             }
         }
     }
-    assert_eq!((built, refused), (20, 4));
+    assert_eq!(built, 24);
+}
+
+/// Where a loop is listed from, and which way round, is not part of the shape: the same two
+/// regions give the same answer however their loops are listed. The band and the triangle of
+/// the rows above (a corner merged, the band's corner on the triangle's own or a hair from it)
+/// are listed from each of their corners, both ways round, and combined in both orders by each
+/// operation: every listing gives the area, region count and refusal (by name) the first does.
+/// A triangle listed from its apex was refused where it was listed from a base corner.
+#[test]
+fn a_loop_listed_from_another_corner_or_the_other_way_gives_the_same_answer() {
+    all_fixes();
+    let region = |outer: Vec<Vec2>| Region2 {
+        outer: Loop2::polygon(&outer),
+        holes: vec![],
+    };
+    // the loop's corners listed from corner `start`, forwards or the other way round
+    let listed = |corners: &[Vec2], start: usize, turned: bool| {
+        let mut corners = corners.to_vec();
+        if turned {
+            corners.reverse();
+        }
+        corners.rotate_left(start);
+        region(corners)
+    };
+    let mut ran = 0;
+    for (height, i, left) in [
+        (8.0, 2.5e-5, 2.5e-5),
+        (8.0, 5.39e-5, 5.39e-5),
+        (20.0, 2.5e-5, 0.0),
+    ] {
+        let triangle = [v(0.0, 5.0), v(100.0, 5.0), v(50.0, 5.0 + height)];
+        let band = [
+            v(left, 0.0),
+            v(100.0 - i, 0.0),
+            v(100.0 - i, 5.0),
+            v(left, 5.0),
+        ];
+        for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+            for swapped in [false, true] {
+                // what the first listing gave: its area per region and, refused, its error
+                let mut first: Option<Result<Vec<f64>, String>> = None;
+                for turned_triangle in [false, true] {
+                    for triangle_start in 0..3 {
+                        for turned_band in [false, true] {
+                            for band_start in 0..4 {
+                                let (t, b) = (
+                                    listed(&triangle, triangle_start, turned_triangle),
+                                    listed(&band, band_start, turned_band),
+                                );
+                                let (x, y) = if swapped { (&b, &t) } else { (&t, &b) };
+                                let what = format!(
+                                    "height {height}, i {i:e}, {op:?}, swapped {swapped}, triangle \
+                                     from {triangle_start} turned {turned_triangle}, band from \
+                                     {band_start} turned {turned_band}"
+                                );
+                                let got = planar_regions_boolean(
+                                    std::slice::from_ref(x),
+                                    std::slice::from_ref(y),
+                                    op,
+                                    1e-7,
+                                )
+                                .map(|rs| {
+                                    rs.iter()
+                                        .map(|r| region_area(r).unwrap().value)
+                                        .collect::<Vec<_>>()
+                                })
+                                .map_err(|e| format!("{e:?}"));
+                                match (&first, &got) {
+                                    (None, _) => first = Some(got),
+                                    (Some(Err(want)), Err(e)) => {
+                                        assert_eq!(want, e, "{what}");
+                                    }
+                                    (Some(Ok(want)), Ok(areas)) => {
+                                        assert_eq!(want.len(), areas.len(), "{what}: {areas:?}");
+                                        for (w, a) in want.iter().zip(areas) {
+                                            assert!((w - a).abs() <= 1e-9, "{what}: {a} not {w}");
+                                        }
+                                    }
+                                    (Some(want), _) => {
+                                        panic!("{what}: {got:?}, the first {want:?}")
+                                    }
+                                }
+                                ran += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(ran, 3 * 3 * 2 * 2 * 3 * 2 * 4);
 }
 
 /// Two regions that only touch have no common area, so their intersection is the empty answer,

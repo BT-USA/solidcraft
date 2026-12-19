@@ -461,6 +461,32 @@ pub fn planar_regions_boolean_with_history(
     planar_regions_boolean_impl(a, b, op, tolerance, true)
 }
 
+/// How far each loop of a region had its start moved ([`from_least_starts`]).
+struct LoopStarts {
+    outer: usize,
+    holes: Vec<usize>,
+}
+
+/// The regions with each loop started at its least corner ([`kp::Loop2::from_least_start`]),
+/// and how far each start moved.
+fn from_least_starts(regions: &[kp::Region2]) -> (Vec<kp::Region2>, Vec<LoopStarts>) {
+    regions
+        .iter()
+        .map(|r| {
+            let (outer, moved) = r.outer.from_least_start();
+            let (holes, holes_moved): (Vec<_>, Vec<_>) =
+                r.holes.iter().map(kp::Loop2::from_least_start).unzip();
+            (
+                kp::Region2 { outer, holes },
+                LoopStarts {
+                    outer: moved,
+                    holes: holes_moved,
+                },
+            )
+        })
+        .unzip()
+}
+
 fn planar_regions_boolean_impl(
     a: &[Region2],
     b: &[Region2],
@@ -476,6 +502,12 @@ fn planar_regions_boolean_impl(
         b.iter().map(convert::region2).collect(),
     );
     checked(ka.iter().chain(&kb), tolerance)?;
+    // Where a loop is listed from is not part of its shape: each loop is handed to the kernel
+    // from its least corner, so the same regions listed another way give the same answer
+    // (not upstream). `moved_a` and `moved_b` say how far each start moved, to name the input
+    // segments as they were listed.
+    let (ka, moved_a) = from_least_starts(&ka);
+    let (kb, moved_b) = from_least_starts(&kb);
     // Count actual segments without allocating metadata. The profile check also
     // bounds them by MAX_SEGMENTS. If tracing cannot fit its existing read-work
     // allowance, the same geometry operation continues with unknown history.
@@ -528,12 +560,13 @@ fn planar_regions_boolean_impl(
         _ => {}
     }
     let mut tokens: Vec<InputBoundary> = Vec::new();
-    let mut keyed = |regions: &[kp::Region2], operand| {
+    let mut keyed = |regions: &[kp::Region2], moved: &[LoopStarts], operand| {
         regions
             .iter()
+            .zip(moved)
             .enumerate()
-            .map(|(region, r)| {
-                let mut one = |loop_kind, count| {
+            .map(|(region, (r, moved))| {
+                let mut one = |loop_kind, count: usize, moved: usize| {
                     (0..count)
                         .map(|segment| {
                             let id = tokens.len();
@@ -541,7 +574,8 @@ fn planar_regions_boolean_impl(
                                 operand,
                                 region,
                                 loop_kind,
-                                segment,
+                                // the segment as the input listed it
+                                segment: (segment + moved) % count.max(1),
                                 whole: true,
                             });
                             id
@@ -550,19 +584,20 @@ fn planar_regions_boolean_impl(
                 };
                 sheet::RegionWithData {
                     region: r.clone(),
-                    outer: one(BoundaryLoop::Outer, r.outer.segs.len()),
+                    outer: one(BoundaryLoop::Outer, r.outer.segs.len(), moved.outer),
                     holes: r
                         .holes
                         .iter()
+                        .zip(&moved.holes)
                         .enumerate()
-                        .map(|(h, lp)| one(BoundaryLoop::Hole(h), lp.segs.len()))
+                        .map(|(h, (lp, &moved))| one(BoundaryLoop::Hole(h), lp.segs.len(), moved))
                         .collect(),
                 }
             })
             .collect::<Vec<_>>()
     };
-    let oa = track_history.then(|| keyed(&ka, 0));
-    let ob = track_history.then(|| keyed(&kb, 1));
+    let oa = track_history.then(|| keyed(&ka, &moved_a, 0));
+    let ob = track_history.then(|| keyed(&kb, &moved_b, 1));
     let mut history = if track_history {
         BoundaryHistory::default()
     } else {
