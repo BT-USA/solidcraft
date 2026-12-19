@@ -1,0 +1,1 @@
+exchange: Convert Mesh with Repair keeps the volume of a mesh whose waist is narrower than the weld distance instead of welding the two inner corners into a body of another volume; a gap near 1e-7 that was built with the wrong volume is now refused by name (#33929)
