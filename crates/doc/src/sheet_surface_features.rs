@@ -1552,12 +1552,20 @@ impl SurfaceSheet {
                     let JointKind::Rip(rip) = &joint.kind else { continue };
                     for (on, on_a) in [(&joint.a, true), (&joint.b, false)] {
                         let Some(band) = lap_band(rip, on_a, t).filter(|band| on.panel == edge.panel && band.cut < -ON_LAP) else { continue };
-                        if by <= -band.cut + ON_LAP
+                        // A pick on the near half of the wall finds no flat past the lap either (the
+                        // rip's edge is off the outline), so it is named however far it moves.
+                        let short = by <= -band.cut + ON_LAP;
+                        if (short || !edge.far_face)
                             && cad_geom::vec_geom::piece_runs_along([a, b], [band.start, band.start + band.way * band.length], ON_LAP)
                         {
+                            let advice = if short {
+                                format!("it must move it out by more than {:.3} mm, or bend from the lap's end", -band.cut)
+                            } else {
+                                "bend from the lap's end instead".to_string()
+                            };
                             return err(format!(
-                                "this edge is where a lapped corner's lap runs {:.3} mm past the panel: a flange here moves the edge out {by:.3} mm, which leaves the lap inside the bend; it must move it out by more than {:.3} mm, or bend from the lap's end",
-                                -band.cut, -band.cut
+                                "this edge is where a lapped corner's lap runs {:.3} mm past the panel: a flange here moves the edge out {by:.3} mm, which leaves the lap inside the bend; {advice}",
+                                -band.cut
                             ));
                         }
                     }

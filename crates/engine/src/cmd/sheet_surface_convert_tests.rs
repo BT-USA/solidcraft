@@ -1384,3 +1384,37 @@ fn a_flange_on_the_covering_flange_s_end_builds_only_past_the_lap() {
         }
     }
 }
+
+/// A pick on the end of the covering flange gives the same for both mirror corners (#34762), and a
+/// pick on the far half of the wall's thickness names the lap however far it moves the edge out.
+#[test]
+fn mirror_picks_on_the_covering_flange_s_end_give_the_same() {
+    let t = TEST.thickness;
+    let flange = |mirror: bool, off: f64, offset: f64| {
+        let mut s = thickened_plate(t);
+        run(&mut s, "sheet.flange", json!({"edges": [[50, 0, t], [50, 60, t]], "height": 20}));
+        run(&mut s, "sheet.flange", json!({"edges": [[0, 30, t], [100, 30, t]], "height": 20}));
+        let side = if mirror { 100.0 } else { 0.0 };
+        let [covering, covered] = picked_corner(&s, [Vec3::new(side, 30.0, 12.0), Vec3::new(50.0, 0.0, 12.0)]).unwrap_or_else(|e| panic!("{e}"));
+        run(&mut s, "sheet.corner_join", json!({"covering": covering.to_string(), "covered": covered.to_string(), "kind": "full_overlap"}));
+        let x = if mirror { 100.0 - off } else { off };
+        s.execute(
+            "sheet.flange",
+            &json!({"edges": [[x, 0.0, 12.0]], "height": 10, "angle": 90, "radius": 2, "position": "outside", "offset": offset}),
+        )
+        .map(|_| body_volume(&s, "Plate"))
+        .map_err(|e| e.to_string())
+    };
+    for offset in [-4.0, -1.0, 0.0, 0.01, 1.0] {
+        for off in [0.5, 1.5] {
+            let (l, r) = (flange(false, off, offset), flange(true, off, offset));
+            match (&l, &r) {
+                (Ok(a), Ok(b)) => assert!((a - b).abs() < 1e-6 * a, "picks {off} in from either end, offset {offset}: {a} vs {b}"),
+                _ => assert_eq!(l, r, "picks {off} in from either end, offset {offset}"),
+            }
+            if off > 1.0 && offset > -1.5 {
+                assert!(l.as_ref().err().is_some_and(|e| e.contains("lap runs")), "pick {off} in, offset {offset}: {l:?}");
+            }
+        }
+    }
+}
