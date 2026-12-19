@@ -5485,7 +5485,7 @@ fn a_waist_the_weld_would_close_keeps_the_volume_it_was_given() {
     // edges of the facets at the tips say no.
     let (mut points, mut triangles) = waisted(0.0005);
     points.extend([[2.0001, 2.0, 1.0], [1.9988, 2.0, 0.0]]);
-    for t in triangles.iter_mut() {
+    for t in &mut triangles {
         if *t == [7, 18, 17] {
             *t = [7, 20, 17];
         }
