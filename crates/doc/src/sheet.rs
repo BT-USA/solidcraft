@@ -989,6 +989,12 @@ pub fn sheet_edge_names_for(doc: &crate::Document, st: &crate::ModelState, body:
     sheet_edge_names_in(st, pts, |s| st.body(&s.body).is_some_and(|b| doc.component_within(doc.model_body_component(b), owner)))
 }
 
+/// The first of `pts` that picks a lapped corner's lap end exactly halfway through the sheet's
+/// thickness, with how far that lap runs past its panel (see `SurfaceSheet::halfway_on_lap_end`).
+pub fn halfway_lap_end_pick(st: &crate::ModelState, pts: &[Vec3]) -> Option<f64> {
+    pts.iter().find_map(|p| st.surface_sheets.iter().filter(|s| !s.unfolded).find_map(|s| s.halfway_on_lap_end(*p).ok().flatten()))
+}
+
 fn sheet_edge_names_in(st: &crate::ModelState, pts: &[Vec3], allowed: impl Fn(&crate::SurfaceSheet) -> bool) -> Vec<String> {
     pts.iter()
         .map(|p| {

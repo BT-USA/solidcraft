@@ -317,6 +317,8 @@ pub struct FreeEdge {
     pub a: Vec2,
     pub b: Vec2,
     pub far_face: bool,
+    /// The pick was exactly halfway through the thickness, as near either face.
+    pub halfway: bool,
 }
 
 /// A straight free edge to bend from: its ends and its way along it.
@@ -812,7 +814,7 @@ impl SurfaceSheet {
                     continue;
                 }
                 if dist <= reach && best.as_ref().is_none_or(|(x, _)| dist < *x) {
-                    best = Some((dist, FreeEdge { panel: i, a, b, far_face: q.z > t / 2.0 }));
+                    best = Some((dist, FreeEdge { panel: i, a, b, far_face: q.z > t / 2.0, halfway: (q.z - t / 2.0).abs() <= ON_LAP }));
                 }
             }
         }
@@ -820,6 +822,29 @@ impl SurfaceSheet {
             return err("that edge is the bend line of a flange; pick a free edge of the sheet");
         }
         Ok(best.map(|(_, e)| e))
+    }
+
+    /// How far a lapped corner's lap runs past the panel, where `p` is a pick on that lap's end
+    /// exactly halfway through the sheet's thickness (None anywhere else). Such a pick is as near
+    /// the end's edge on one face as on the other: which one it names came from the order the body
+    /// lists them, so a mirror corner could build either (#34762).
+    pub fn halfway_on_lap_end(&self, p: Vec3) -> Result<Option<f64>> {
+        let Some(edge) = self.free_edge_at(p)? else { return Ok(None) };
+        if !edge.halfway {
+            return Ok(None);
+        }
+        let t = self.sheet.thickness;
+        let (a, b) = (edge.a, edge.b);
+        for joint in &self.sheet.joints {
+            let JointKind::Rip(rip) = &joint.kind else { continue };
+            for (on, on_a) in [(&joint.a, true), (&joint.b, false)] {
+                let Some(band) = lap_band(rip, on_a, t).filter(|band| on.panel == edge.panel && band.cut < -ON_LAP) else { continue };
+                if cad_geom::vec_geom::piece_runs_along([a, b], [band.start, band.start + band.way * band.length], ON_LAP) {
+                    return Ok(Some(-band.cut));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Whether the edge of the sheet's outline nearest the point `p` (the body's coordinates),
@@ -3698,7 +3723,7 @@ impl SurfaceSheet {
                 _ => None,
             })
             .max_by(|x, y| x.0.total_cmp(&y.0))
-            .map(|(_, a, b)| FreeEdge { panel: an.panel, a, b, far_face: false })
+            .map(|(_, a, b)| FreeEdge { panel: an.panel, a, b, far_face: false, halfway: false })
             .ok_or_else(|| DocError::Invalid("the flange has no far edge to bend again".into()))
     }
 
@@ -6058,8 +6083,8 @@ mod tests {
         sheet.sheet.panels.truncate(1);
         sheet.sheet.joints.clear();
         sheet.places = vec![Some(Rigid3::IDENTITY)];
-        let first = FreeEdge { panel: 0, a: Vec2::ZERO, b: Vec2::new(120.0, 0.0), far_face: false };
-        let second = FreeEdge { panel: 0, a: first.b, b: Vec2::new(120.0, 90.0), far_face: false };
+        let first = FreeEdge { panel: 0, a: Vec2::ZERO, b: Vec2::new(120.0, 0.0), far_face: false, halfway: false };
+        let second = FreeEdge { panel: 0, a: first.b, b: Vec2::new(120.0, 90.0), far_face: false, halfway: false };
         let covering = sheet.add_flange_on(first, first_height, turn, 2.0, "inside", HeightFrom::Outer, true).unwrap();
         let covered = sheet.add_flange_on(second, second_height, turn, 2.0, "inside", HeightFrom::Outer, true).unwrap();
         (sheet, [covering, covered])
@@ -6427,7 +6452,7 @@ mod tests {
         let made = crate::SurfaceSheet::base("Plate", "R", &rule, cad_values::Plane::XY, plate, &[], 1);
         let (mut sheet, _) = made.unwrap_or_else(|e| panic!("the plate: {e}"));
         let before = sheet.clone();
-        let edge = super::FreeEdge { panel: 0, a: Vec2::new(0.0, 0.0), b: Vec2::new(100.0, 0.0), far_face: false };
+        let edge = super::FreeEdge { panel: 0, a: Vec2::new(0.0, 0.0), b: Vec2::new(100.0, 0.0), far_face: false, halfway: false };
         let cases = [
             (8.0, f64::NAN, "the hem gap is not finite"),
             (8.0, f64::INFINITY, "the hem gap is not finite"),
@@ -6825,7 +6850,7 @@ mod tests {
                     .unwrap();
                 let left = crate::sheet_surface_cuts::region_holds(panel, x.lerp(y, 0.5) + (y - x).perp() * 1e-6);
                 let (a, b) = if left { (x, y) } else { (y, x) };
-                FreeEdge { panel: 0, a, b, far_face: false }
+                FreeEdge { panel: 0, a, b, far_face: false, halfway: false }
             })
             .collect();
         (sheet, edges)

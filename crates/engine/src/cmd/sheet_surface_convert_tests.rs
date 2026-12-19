@@ -1402,15 +1402,25 @@ fn mirror_picks_on_the_covering_flange_s_end_give_the_same() {
             "sheet.flange",
             &json!({"edges": [[x, 0.0, 12.0]], "height": 10, "angle": 90, "radius": 2, "position": "outside", "offset": offset}),
         )
-        .map(|_| body_volume(&s, "Plate"))
+        .map(|_| {
+            // Saving and reopening replays the pick through its saved name: the same body.
+            let reopened = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap_or_else(|e| panic!("{e}")));
+            let (now, again) = (body_volume(&s, "Plate"), body_volume(&reopened, "Plate"));
+            assert!((now - again).abs() < 1e-6 * now, "reopened: {now} vs {again}");
+            now
+        })
         .map_err(|e| e.to_string())
     };
     for offset in [-4.0, -1.0, 0.0, 0.01, 1.0] {
-        for off in [0.5, 1.5] {
+        for off in [0.5, 1.0, 1.5] {
             let (l, r) = (flange(false, off, offset), flange(true, off, offset));
             match (&l, &r) {
                 (Ok(a), Ok(b)) => assert!((a - b).abs() < 1e-6 * a, "picks {off} in from either end, offset {offset}: {a} vs {b}"),
                 _ => assert_eq!(l, r, "picks {off} in from either end, offset {offset}"),
+            }
+            if off == 1.0 {
+                // Exactly halfway across the end: as near one face's edge as the other.
+                assert!(l.as_ref().err().is_some_and(|e| e.contains("pick nearer one face")), "halfway pick, offset {offset}: {l:?}");
             }
             if off > 1.0 && offset > -1.5 {
                 assert!(l.as_ref().err().is_some_and(|e| e.contains("lap runs")), "pick {off} in, offset {offset}: {l:?}");
