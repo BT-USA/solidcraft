@@ -2168,7 +2168,7 @@ fn joined_along_a_line(
     if members.len() < 2 {
         return Vec::new();
     }
-    let mut corners: Vec<BTreeSet<u32>> = Vec::with_capacity(members.len());
+    let mut corners: Vec<BTreeSet<u32>> = Vec::new();
     // The first piece with each welded edge, and the pairs that share one.
     let mut first: HashMap<(u32, u32), usize> = HashMap::new();
     let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
@@ -3099,7 +3099,8 @@ fn turn_pinched_out(points: &[V3], tris: &mut [Tri], shells: &BTreeMap<usize, Ve
         if volume < 0.0 {
             for i in members {
                 if let Some(t) = tris.get_mut(*i) {
-                    t.swap(1, 2);
+                    let [a, b, c] = *t;
+                    *t = [a, c, b];
                 }
             }
         }
