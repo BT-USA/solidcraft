@@ -15835,6 +15835,7 @@ fn a_wedge_a_hair_steep_is_cut_or_empty_never_refused() {
 }
 
 /// A prism whose ends are star polygons of `n` edges, between two heights.
+#[allow(clippy::disallowed_methods)] // the test's operand geometry, not ops computing it
 fn star_prism(n: u32, start: f64, end: f64) -> Body {
     let points: Vec<Vec2> = (0..n)
         .map(|i| {
