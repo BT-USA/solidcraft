@@ -298,7 +298,7 @@ fn folded_solid(
             *o = f.split_wide_roll_segs(c.piece, o, &[], work).0;
         }
     }
-    let groups = apart_at_laps(f, cells, work)?;
+    let groups = apart_at_laps(f, cells, perforations, work)?;
     if let [cells] = groups.as_slice() {
         let forms: Vec<_> = forms.iter().collect();
         return solid_of(f, cells, &forms, perforations, work, name);
@@ -433,8 +433,16 @@ fn edges_of(q: &Query, f: usize) -> Vec<[Vec3; 3]> {
 /// welds by (1e-5 mm), with room for the rounding of a gap of just that.
 const LAP_TOL: f64 = 1.5e-5;
 
+/// The metal of the cell `c`'s faces: its outline less every loop its caps leave open (its
+/// holes, its beads' footprints and its perforations).
+fn wall_region(c: &Cell, perforations: &[ModelledHole]) -> Region2 {
+    let cut = c.perforations.iter().filter_map(|&k| perforations.get(k)).map(|h| &h.outline.segs);
+    let holes = c.holes.iter().chain(&c.open).chain(cut);
+    Region2 { outer: Loop2 { segs: c.outer.clone() }, holes: holes.map(|h| Loop2 { segs: h.clone() }.ccw().reversed()).collect() }
+}
+
 /// The pairs of panels whose walls lie on each other where `f` folds `cells`.
-fn laps(f: &Folded<'_>, cells: &[Cell], work: &mut FlatWork) -> Result<Vec<(usize, usize)>> {
+fn laps(f: &Folded<'_>, cells: &[Cell], perforations: &[ModelledHole], work: &mut FlatWork) -> Result<Vec<(usize, usize)>> {
     if f.fold.is_none() {
         return Ok(Vec::new());
     }
@@ -452,8 +460,7 @@ fn laps(f: &Folded<'_>, cells: &[Cell], work: &mut FlatWork) -> Result<Vec<(usiz
         else {
             continue;
         };
-        let region = Region2 { outer: Loop2 { segs: c.outer.clone() }, holes: c.holes.iter().map(|h| Loop2 { segs: h.clone() }).collect() };
-        walls.push((panel, region, [o, x, y, z]));
+        walls.push((panel, wall_region(c, perforations), [o, x, y, z]));
     }
     work.charge(walls.len().saturating_mul(walls.len()).saturating_mul(64))?;
     let mut found = Vec::new();
@@ -474,8 +481,8 @@ fn laps(f: &Folded<'_>, cells: &[Cell], work: &mut FlatWork) -> Result<Vec<(usiz
 /// `cells` in the groups to close one by one: all together when no wall lies on another, else
 /// cut before the bend leading to the farther wall of each such pair, counted in bends from the
 /// first panel. Each bend's zone goes with the panel beyond it.
-fn apart_at_laps(f: &Folded<'_>, cells: Vec<Cell>, work: &mut FlatWork) -> Result<Vec<Vec<Cell>>> {
-    let found = laps(f, &cells, work)?;
+fn apart_at_laps(f: &Folded<'_>, cells: Vec<Cell>, perforations: &[ModelledHole], work: &mut FlatWork) -> Result<Vec<Vec<Cell>>> {
+    let found = laps(f, &cells, perforations, work)?;
     if found.is_empty() {
         return Ok(vec![cells]);
     }
@@ -1169,6 +1176,33 @@ mod tests {
         // A seam along the straight side is round the face, not across it.
         let side = [Vec3::new(-2.0, 0.0, 2.0), Vec3::new(0.0, 0.0, 2.0), Vec3::new(2.0, 0.0, 2.0)];
         assert!(cut_along(&body, top, side, Vec3::Z, 1e-7).unwrap().is_none());
+    }
+
+    /// The area a bead or a perforation leaves open is no metal for another wall to lie on.
+    #[test]
+    fn a_wall_over_an_opening_of_another_does_not_lap_it() {
+        let circle = |x: f64| {
+            let arc = |start| cad_values::Seg2::Arc { center: Vec2::new(x, 20.0), radius: 5.0, start, sweep: std::f64::consts::PI };
+            vec![arc(0.0), arc(std::f64::consts::PI)]
+        };
+        let cell = Cell {
+            piece: Piece::Panel(0),
+            outer: rect(0.0, 0.0, 100.0, 40.0).outer.segs,
+            holes: Vec::new(),
+            open: vec![circle(20.0)],
+            origins: RegionOrigins::default(),
+            perforations: vec![0],
+        };
+        let hole = ModelledHole { feature: 1, index: 0, panel: 0, centre: Vec2::new(60.0, 20.0), outline: Loop2 { segs: circle(60.0) } };
+        let wall = wall_region(&cell, &[hole]);
+        let lies_on = |x: f64| {
+            let tab = rect(x - 2.0, 18.0, x + 2.0, 22.0);
+            let [_, above] = wall_faces(&wall, [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z], 2.0);
+            let at = Vec3::new(0.0, 0.0, 2.0);
+            let [below, _] = wall_faces(&tab, [at, at + Vec3::X, at + Vec3::Y, at + Vec3::Z], 2.0);
+            kernel::placed_faces_lap(&above, &below, LAP_TOL)
+        };
+        assert_eq!([lies_on(20.0), lies_on(60.0), lies_on(80.0)], [Some(false), Some(false), Some(true)]);
     }
 
     /// A 100 × 60 base and a 20 mm flange, joined along x by a 90° bend (2 mm sheet, inside radius

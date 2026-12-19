@@ -3988,3 +3988,30 @@ fn placed_faces_lap_reads_the_gap_over_the_shared_area_not_at_the_origins() {
         }
     }
 }
+
+/// Two tilted faces within the tolerance of each other all over the smaller one are a lap,
+/// whichever comes first: the greater face's frame puts its corners of the box round both outside
+/// the smaller face, where the planes have parted.
+#[test]
+fn placed_faces_lap_is_the_same_in_either_order() {
+    let wall = rectangle(v(-50.0, -50.0), v(50.0, 50.0));
+    let tab = rectangle(v(0.0, -20.0), v(10.0, 20.0));
+    let u = Vec3::new(1.0, 1.0, 1e-6).normalized().unwrap();
+    let w = Vec3::new(-1.0, 1.0, 0.0).normalized().unwrap();
+    let wall = PlacedFace {
+        origin: Vec3::new(0.0, 0.0, 0.0),
+        u: Vec3::new(1.0, 0.0, 0.0),
+        v: Vec3::new(0.0, 1.0, 0.0),
+        out: Vec3::new(0.0, 0.0, 1.0),
+        region: &wall,
+    };
+    let tab = PlacedFace {
+        origin: Vec3::new(0.0, 0.0, 0.0),
+        u,
+        v: w,
+        out: w.cross(u).normalized().unwrap(),
+        region: &tab,
+    };
+    assert_eq!(placed_faces_lap(&wall, &tab, 1.5e-5), Some(true));
+    assert_eq!(placed_faces_lap(&tab, &wall, 1.5e-5), Some(true));
+}

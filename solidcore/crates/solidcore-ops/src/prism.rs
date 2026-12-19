@@ -17,7 +17,7 @@
 // The range tests refuse NaN by negation (`!(x > y)`), kept as written.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use cad_geom::placed_face::back_to_back;
+use cad_geom::placed_face::{back_to_back, planes_within};
 use solidcore::blend::fillet_section::interval::Ivl;
 use solidcore::boolean::api_brep::{boolean_2d, boolean_2d_with_edge_history, Boolean2dOutcome};
 use solidcore::boolean::edge_history::{BoundaryHistory, EdgeSources};
@@ -1506,12 +1506,23 @@ pub fn regions_overlap(a: &Region2, b: &Region2, eps: f64) -> Option<bool> {
 pub use cad_geom::placed_face::PlacedFace;
 
 /// Whether `a` and `b` lie back to back on one plane within `tol` and share area: the faces of
-/// two walls that lie on each other ([`back_to_back`]). `None` where the shared area is not
-/// decided.
+/// two walls that lie on each other. The planes are within `tol` of each other over an area the
+/// two share ([`planes_within`]), whichever face comes first. `None` where the shared area is
+/// not decided.
 #[must_use]
 pub fn placed_faces_lap(a: &PlacedFace<'_>, b: &PlacedFace<'_>, tol: f64) -> Option<bool> {
-    match back_to_back(a, b, tol) {
-        Some(moved) => regions_overlap(a.region, &moved, tol),
-        None => Some(false),
+    let Some(moved) = back_to_back(a, b, tol) else {
+        return Some(false);
+    };
+    if !regions_overlap(a.region, &moved, tol)? {
+        return Some(false);
     }
+    let shared = planar_regions_boolean(
+        std::slice::from_ref(a.region),
+        &[moved],
+        BooleanOp::Intersect,
+        tol,
+    )
+    .ok()?;
+    Some(shared.iter().any(|r| planes_within(a, b, r, tol)))
 }

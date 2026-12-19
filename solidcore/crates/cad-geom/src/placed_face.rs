@@ -50,9 +50,9 @@ pub fn wall_faces(
 /// How far from opposite two unit normals may be and still count as facing each other.
 const FACING_TOL: f64 = 1e-6;
 
-/// `b`'s region in `a`'s coordinates, where the two faces are back to back on one plane within
-/// `tol` and the boxes round them meet: the planes are within `tol` of each other over all of
-/// that meeting, wherever the frames' origins lie. `None` for faces that cannot lie on each other.
+/// `b`'s region in `a`'s coordinates, where the two faces are back to back and the boxes round
+/// them meet. `None` for faces that cannot lie on each other. Whether their planes meet over the
+/// area they share is [`planes_within`]'s.
 #[must_use]
 #[allow(
     clippy::float_arithmetic,
@@ -86,22 +86,49 @@ pub fn back_to_back(a: &PlacedFace<'_>, b: &PlacedFace<'_>, tol: f64) -> Option<
         outer: placed(&b.region.outer),
         holes: b.region.holes.iter().map(placed).collect(),
     };
-    let both = bounds(a.region).inflated(tol).intersection(&bounds(&moved));
-    if both.is_empty() {
-        return None;
-    }
-    // How far `b`'s plane is from the point (x, y) of `a`'s, along `a`'s normal. It is linear in
-    // (x, y), so its greatest over a box is at a corner.
-    let facing = a.out.dot(b.out);
-    let gap = |x: f64, y: f64| (b.origin - a.origin - a.u * x - a.v * y).dot(b.out) / facing;
-    let (lo, hi) = (both.min, both.max);
-    if [(lo.x, lo.y), (hi.x, lo.y), (lo.x, hi.y), (hi.x, hi.y)]
-        .iter()
-        .any(|&(x, y)| gap(x, y).abs() > tol)
+    if bounds(a.region)
+        .inflated(tol)
+        .intersection(&bounds(&moved))
+        .is_empty()
     {
         return None;
     }
     Some(moved)
+}
+
+/// Whether `b`'s plane is within `tol` of `a`'s everywhere over `region`, given in `a`'s
+/// coordinates: the area the two faces share, wherever their frames' origins lie.
+#[must_use]
+#[allow(
+    clippy::float_arithmetic,
+    reason = "the height of one plane over another, linear in the second's coordinates"
+)]
+pub fn planes_within(a: &PlacedFace<'_>, b: &PlacedFace<'_>, region: &Region2, tol: f64) -> bool {
+    // How far `b`'s plane is from the point (x, y) of `a`'s, along `a`'s normal.
+    let facing = a.out.dot(b.out);
+    let gap = |x: f64, y: f64| (b.origin - a.origin - a.u * x - a.v * y).dot(b.out) / facing;
+    let at_origin = gap(0.0, 0.0);
+    let slope = Vec2::new(gap(1.0, 0.0) - at_origin, gap(0.0, 1.0) - at_origin);
+    // It is linear, so its extremes over the region are the farthest the region reaches down
+    // and up the slope: the region's box once that runs along x.
+    let steep = slope.x.det_hypot(slope.y);
+    let up = if steep > 0.0 {
+        Vec2::new(slope.x / steep, slope.y / steep)
+    } else {
+        Vec2::new(1.0, 0.0)
+    };
+    let turn = ArcMap {
+        angle: -up.y.det_atan2(up.x),
+        mirrored: false,
+        scale: 1.0,
+    };
+    let turned = |p: Vec2| Vec2::new(p.x * up.x + p.y * up.y, p.y * up.x - p.x * up.y);
+    let reach = region.outer.segs.iter().fold(Aabb2::EMPTY, |all, s| {
+        all.union(&s.mapped(turned, turn).bounds())
+    });
+    [reach.min.x, reach.max.x]
+        .iter()
+        .all(|&x| (at_origin + steep * x).abs() <= tol)
 }
 
 /// The plane to cut a planar face of unit `normal` along a straight `edge` (its start, middle and
