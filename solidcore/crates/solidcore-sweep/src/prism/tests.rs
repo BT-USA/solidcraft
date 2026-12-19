@@ -5025,6 +5025,31 @@ fn regions_overlap_only_where_they_share_area() {
     assert_eq!(regions_overlap(&sq, &inner, 0.0), None);
 }
 
+/// Regions only a few `eps` wide still share area where their boundaries run together: the
+/// same square 3, 5 and 8 `eps` wide is not called apart (it shares its area, or the answer is
+/// undecided), nor is a square moved along by one `eps` over another. A run shorter than a few
+/// `eps` decides nothing about the area beside it.
+#[test]
+fn regions_a_few_eps_wide_are_not_called_apart_where_they_share_area() {
+    use super::profile::regions_overlap;
+    let eps = 1e-6;
+    for side in [3.0, 5.0, 8.0] {
+        let w = side * eps;
+        let sq = rectangle(p(0.0, 0.0), p(w, w));
+        assert_eq!(
+            regions_overlap(&sq, &sq.clone(), eps),
+            Some(true),
+            "the same square {side} eps wide"
+        );
+        let moved = rectangle(p(eps, 0.0), p(eps + w, w));
+        assert_ne!(
+            regions_overlap(&sq, &moved, eps),
+            Some(false),
+            "a square {side} eps wide moved along by one eps"
+        );
+    }
+}
+
 /// A loop started at its least corner is the same loop from another corner, with the number of
 /// segments it moved on: the least start point by `x`, then `y`, and of two that start together
 /// the one that ends least.
@@ -5067,8 +5092,9 @@ fn a_loop_started_at_its_least_corner_is_the_same_loop() {
 
 /// A triangle standing on the top of a band, a hair short of its corner, shares no area with it,
 /// whichever way round either is wound (the set check winds them): the boundaries part at the
-/// corner within a few `eps`, too short a stretch to hold a point of one clear beside a run of
-/// the other.
+/// corner, and the triangle's base and the band's top lie along one line, wound opposite ways.
+/// The set check proves it to the rounding of the coordinates, so a hair of overlap (a strip's
+/// top a quarter of `eps` above the band's bottom) is not touching.
 #[test]
 fn regions_that_part_a_hair_from_a_shared_corner_share_no_area() {
     use super::profile::{regions_overlap, regions_share_no_area};
@@ -5109,10 +5135,19 @@ fn regions_that_part_a_hair_from_a_shared_corner_share_no_area() {
         }
         assert!(regions_share_no_area(
             std::slice::from_ref(&t),
-            std::slice::from_ref(&b),
-            eps
+            std::slice::from_ref(&b)
         ));
-        assert!(regions_share_no_area(&[b], &[t], eps));
+        assert!(regions_share_no_area(std::slice::from_ref(&b), &[t]));
+        // a strip over the band's bottom, its top on that line, touches it; a quarter of `eps`
+        // above, it shares a sliver, which is area
+        for (top, touches) in [(0.0, true), (eps / 4.0, false), (1e-9, false)] {
+            let strip = rectangle(p(-1.0, -1.0), p(101.0, top));
+            assert_eq!(
+                regions_share_no_area(std::slice::from_ref(&b), std::slice::from_ref(&strip)),
+                touches,
+                "strip top {top:e}"
+            );
+        }
     }
     // a band reaching up into the triangle does share area, whichever way round
     let reaching = Region2 {
@@ -5122,9 +5157,28 @@ fn regions_that_part_a_hair_from_a_shared_corner_share_no_area() {
     for turned in [false, true] {
         assert!(!regions_share_no_area(
             &[triangle(turned)],
-            std::slice::from_ref(&reaching),
-            eps
+            std::slice::from_ref(&reaching)
         ));
+    }
+}
+
+/// Two squares meeting at a corner decide by the directions of their edges there: the corner
+/// of one square on the corner of the other, side by side or one inside the other's quarter.
+#[test]
+fn regions_meeting_at_a_corner_are_told_by_their_edges_there() {
+    use super::profile::regions_overlap;
+    let eps = 1e-6;
+    let sq = |x: f64, y: f64, w: f64| rectangle(p(x, y), p(x + w, y + w));
+    // opposite quarters at the corner (0, 0), side by side along an axis, and a triangle
+    // standing on a band's top at its corner
+    for (b, shares) in [
+        (sq(-1.0, -1.0, 1.0), false),
+        (sq(0.0, -1.0, 1.0), false),
+        (sq(-1.0, 0.0, 1.0), false),
+        (sq(0.0, 0.0, 0.5), true),
+    ] {
+        let a = sq(0.0, 0.0, 1.0);
+        assert_eq!(regions_overlap(&a, &b, eps), Some(shares), "{b:?}");
     }
 }
 

@@ -163,7 +163,7 @@ fn united_working(
                 Some(b) => match combine_named(k, a, b, BooleanOp::Union, history)? {
                     Ok(Some(u)) => u,
                     Ok(None) => {
-                        return Ok(Err(Error::Unsupported("a union of planar faces is empty")))
+                        return Ok(Err(Error::Unsupported("a union of planar faces is empty")));
                     }
                     Err(e) => return Ok(Err(e)),
                 },
@@ -392,7 +392,7 @@ fn sheet_of_working(
                 match combine_named(k, material, holes, BooleanOp::Subtract, history)? {
                     Ok(Some(s)) => s,
                     Ok(None) => {
-                        return Ok(Err(Error::Unsupported("the holes take all the material")))
+                        return Ok(Err(Error::Unsupported("the holes take all the material")));
                     }
                     Err(e) => return Ok(Err(e)),
                 }
@@ -604,17 +604,33 @@ fn planar_regions_boolean_impl(
         BoundaryHistory::untracked()
     };
     let out = run("planar_regions_boolean", |k| {
+        // Where the corner of two touching edges cannot be merged, an intersection of regions
+        // none of which shares area with another across the two operands has no area either:
+        // the exact answer is empty, and it is the call's answer, not its failure (decided
+        // here, inside the call, so that none is recorded or reported for it). It holds only
+        // where no area in common is proved, to the rounding of the coordinates; a pair that
+        // shares a sliver however thin, or is not decided, keeps the refusal (not upstream).
+        let refused = |e: Error| {
+            let apart = matches!(e, Error::MergedVertexReaches { .. })
+                && op == BooleanOp::Intersect
+                && kp::regions_share_no_area(&ka, &kb);
+            Out(if apart {
+                Ok((Vec::new(), None))
+            } else {
+                Err(e)
+            })
+        };
         let sa = match sheet_of_working(k, &ka, tolerance, oa.as_deref(), &mut history)? {
             Ok(s) => s,
-            Err(e) => return Ok(Out(Err(e))),
+            Err(e) => return Ok(refused(e)),
         };
         let sb = match sheet_of_working(k, &kb, tolerance, ob.as_deref(), &mut history)? {
             Ok(s) => s,
-            Err(e) => return Ok(Out(Err(e))),
+            Err(e) => return Ok(refused(e)),
         };
         let combined = match combine_named(k, sa, sb, op, &mut history)? {
             Ok(combined) => combined,
-            Err(e) => return Ok(Out(Err(e))),
+            Err(e) => return Ok(refused(e)),
         };
         let Some(r) = combined else {
             return Ok(Out(Ok((Vec::new(), None))));
@@ -630,17 +646,7 @@ fn planar_regions_boolean_impl(
         )?;
         Ok(Out(Ok((read.regions, r.sources))))
     })?;
-    let (regions, sources) = match out.0 {
-        // Where the corner of two touching edges cannot be merged, an intersection of regions
-        // none of which shares area with another across the two operands has no area either:
-        // the exact answer is empty, and it is returned and not the refusal (not upstream).
-        Err(Error::MergedVertexReaches { .. })
-            if op == BooleanOp::Intersect && kp::regions_share_no_area(&ka, &kb, tolerance) =>
-        {
-            return Ok(Vec::new());
-        }
-        other => other?,
-    };
+    let (regions, sources) = out.0?;
     let mut remaining = sheet::READ_WORK;
     let mut origins = |(edge, whole): (EdgeId, bool)| -> Option<Vec<InputBoundary>> {
         let certificate = sources.as_ref()?.get(&edge)?.as_ref()?;

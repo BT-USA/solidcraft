@@ -4351,11 +4351,15 @@ fn a_merged_base_corner_costs_its_sliver_of_area_and_no_more() {
                     "{what}: area {} exact {exact} bound {bound}",
                     got.value
                 );
-                // and in fact no more than the slivers of the merged corners
+                // and in fact no more than the slivers of the merged corners, up to the
+                // rounding of the area read back (its own bound) and of the exact area's sum
+                // (four terms of its size)
+                let roundoff = 4.0 * exact * f64::EPSILON;
                 assert!(
-                    error.abs() <= sliver * 1.01 + 1e-5,
-                    "{what}: area {} exact {exact} slivers {sliver}",
-                    got.value
+                    error.abs() <= sliver + got.bound + roundoff,
+                    "{what}: area {} exact {exact} slivers {sliver} bound {} roundoff {roundoff:e}",
+                    got.value,
+                    got.bound
                 );
                 built += 1;
             }
@@ -4370,8 +4374,17 @@ fn a_merged_base_corner_costs_its_sliver_of_area_and_no_more() {
 /// are listed from each of their corners, both ways round, and combined in both orders by each
 /// operation: every listing gives the area, region count and refusal (by name) the first does.
 /// A triangle listed from its apex was refused where it was listed from a base corner.
+///
+/// The names a result saves go by the same rule: each output segment's history names input
+/// segments by the number the caller listed them under, and the geometry of the segment named
+/// (read from that listing) is the same whatever the listing: the design listed from another
+/// corner saves, and reopens, with the same names.
 #[test]
 fn a_loop_listed_from_another_corner_or_the_other_way_gives_the_same_answer() {
+    use solidcore_ops::prism::planar_regions_boolean_with_history;
+    use solidcore_record::BoundaryLoop;
+    // one saved name: the input segment (operand, its end points, whole or part) it came from
+    type Named = Vec<(usize, [u64; 4], bool)>;
     all_fixes();
     let region = |outer: Vec<Vec2>| Region2 {
         outer: Loop2::polygon(&outer),
@@ -4403,6 +4416,7 @@ fn a_loop_listed_from_another_corner_or_the_other_way_gives_the_same_answer() {
             for swapped in [false, true] {
                 // what the first listing gave: its area per region and, refused, its error
                 let mut first: Option<Result<Vec<f64>, String>> = None;
+                let mut first_names: Option<Result<Vec<_>, String>> = None;
                 for turned_triangle in [false, true] {
                     for triangle_start in 0..3 {
                         for turned_band in [false, true] {
@@ -4417,6 +4431,117 @@ fn a_loop_listed_from_another_corner_or_the_other_way_gives_the_same_answer() {
                                      from {triangle_start} turned {turned_triangle}, band from \
                                      {band_start} turned {turned_band}"
                                 );
+                                // the names saved: per output segment, the input segments it
+                                // names, each by the geometry of the segment of its listing
+                                // (operand as triangle 0 and band 1, its end points whichever
+                                // way it runs, and whether the whole of it is kept), with the
+                                // output segment's middle
+                                let named = planar_regions_boolean_with_history(
+                                    std::slice::from_ref(x),
+                                    std::slice::from_ref(y),
+                                    op,
+                                    1e-7,
+                                )
+                                .map(|rs| {
+                                    let mut names: Vec<(Named, [f64; 2])> = Vec::new();
+                                    for r in &rs {
+                                        assert!(r.holes.is_empty(), "{what}");
+                                        assert_eq!(r.outer.len(), r.region.outer.segs.len());
+                                        for (seg, from) in r.region.outer.segs.iter().zip(&r.outer)
+                                        {
+                                            let Seg2::Line { a, b } = *seg else {
+                                                panic!("{what}: not a line");
+                                            };
+                                            let mut by = from
+                                                .iter()
+                                                .flatten()
+                                                .map(|o| {
+                                                    assert_eq!(o.region, 0, "{what}");
+                                                    assert_eq!(
+                                                        o.loop_kind,
+                                                        BoundaryLoop::Outer,
+                                                        "{what}"
+                                                    );
+                                                    let listing =
+                                                        if o.operand == 0 { x } else { y };
+                                                    let Seg2::Line { a, b } =
+                                                        listing.outer.segs[o.segment]
+                                                    else {
+                                                        panic!("{what}: not a line");
+                                                    };
+                                                    let mut ends = [
+                                                        [a.x.to_bits(), a.y.to_bits()],
+                                                        [b.x.to_bits(), b.y.to_bits()],
+                                                    ];
+                                                    ends.sort_unstable();
+                                                    let operand = if swapped {
+                                                        1 - o.operand
+                                                    } else {
+                                                        o.operand
+                                                    };
+                                                    (
+                                                        operand,
+                                                        [
+                                                            ends[0][0], ends[0][1], ends[1][0],
+                                                            ends[1][1],
+                                                        ],
+                                                        o.whole,
+                                                    )
+                                                })
+                                                .collect::<Vec<_>>();
+                                            by.sort_unstable();
+                                            assert_eq!(
+                                                by.len(),
+                                                from.as_ref().map_or(0, Vec::len),
+                                                "{what}"
+                                            );
+                                            names
+                                                .push((by, [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0]));
+                                        }
+                                    }
+                                    // the order of the output is the caller's to rely on only
+                                    // as far as the names say: sort by them, then by the middle
+                                    names.sort_by(|p, q| {
+                                        p.0.cmp(&q.0).then(
+                                            (
+                                                (p.1[0] * 1e6).round() as i64,
+                                                (p.1[1] * 1e6).round() as i64,
+                                            )
+                                                .cmp(
+                                                    &(
+                                                        (q.1[0] * 1e6).round() as i64,
+                                                        (q.1[1] * 1e6).round() as i64,
+                                                    ),
+                                                ),
+                                        )
+                                    });
+                                    names
+                                })
+                                .map_err(|e| format!("{e:?}"));
+                                match (&first_names, &named) {
+                                    (None, _) => first_names = Some(named),
+                                    (Some(Err(want)), Err(e)) => assert_eq!(want, e, "{what}"),
+                                    (Some(Ok(want)), Ok(names)) => {
+                                        assert_eq!(want.len(), names.len(), "{what}: {names:?}");
+                                        for (w, n) in want.iter().zip(names) {
+                                            assert_eq!(
+                                                w.0, n.0,
+                                                "{what}: names of the segment at {:?}",
+                                                n.1
+                                            );
+                                            assert!(
+                                                (w.1[0] - n.1[0]).abs() <= 1e-6
+                                                    && (w.1[1] - n.1[1]).abs() <= 1e-6,
+                                                "{what}: segment at {:?}, the first at {:?}",
+                                                n.1,
+                                                w.1
+                                            );
+                                        }
+                                    }
+                                    (Some(want), _) => {
+                                        panic!("{what}: names {named:?}, the first {want:?}")
+                                    }
+                                }
                                 let got = planar_regions_boolean(
                                     std::slice::from_ref(x),
                                     std::slice::from_ref(y),
@@ -4522,5 +4647,77 @@ fn an_intersection_of_regions_that_only_touch_is_empty_not_refused() {
         Ok(regions) => assert!(!regions.is_empty(), "the overlap is lost"),
         Err(Error::MergedVertexReaches { .. }) => {}
         other => panic!("{other:?}"),
+    }
+}
+
+/// An intersection that cannot be built is answered empty only where the two have no area in
+/// common, proved exactly (to the rounding of their own coordinates): the band's bottom and a
+/// strip's top lying on one line only touch, so that is the empty answer, with no failure
+/// recorded for it and none handed to the failure callback. A strip whose top stands a quarter
+/// of the tolerance above that line shares a sliver of `(100 - 2 i) * 1e-7 / 4` with the band,
+/// inside the tolerance's own band round the boundaries: that is not touching, so the refusal
+/// stays (or the overlap is built), and it is never called empty.
+#[test]
+fn an_intersection_is_called_empty_only_where_no_area_is_shared() {
+    use std::sync::{Arc, Mutex};
+    all_fixes();
+    let (eps, i) = (1e-7, 2.5e-5);
+    let region = |p: &[Vec2]| Region2 {
+        outer: Loop2::polygon(p),
+        holes: vec![],
+    };
+    let triangle = region(&[v(0.0, 5.0), v(100.0, 5.0), v(50.0, 25.0)]);
+    let band = region(&[v(i, 0.0), v(100.0 - i, 0.0), v(100.0 - i, 5.0), v(i, 5.0)]);
+    // the triangle and the band in one operand are united when it is built, and refused there
+    let operand = [triangle, band];
+    let strip = |top: f64| region(&[v(-1.0, -1.0), v(101.0, -1.0), v(101.0, top), v(-1.0, top)]);
+
+    let calls: Arc<Mutex<usize>> = Arc::default();
+    let seen = Arc::clone(&calls);
+    let me = std::thread::current().id();
+    session::set_failure_hook(Some(Arc::new(move |_: &session::Failure<'_>| {
+        if std::thread::current().id() == me {
+            *seen.lock().unwrap() += 1;
+        }
+    })));
+    let _ = session::take_failure_code();
+    // touching: the answer is empty, and an answer is not a failure
+    let touching = planar_regions_boolean(
+        &operand,
+        std::slice::from_ref(&strip(0.0)),
+        BooleanOp::Intersect,
+        eps,
+    );
+    let code = session::take_failure_code();
+    let called = *calls.lock().unwrap();
+    // overlapping by a sliver inside the tolerance's band, and by more
+    let slivers: Vec<_> = [eps / 4.0, eps / 2.0, 2.0 * eps, 1e-4]
+        .into_iter()
+        .map(|top| {
+            (
+                top,
+                planar_regions_boolean(
+                    &operand,
+                    std::slice::from_ref(&strip(top)),
+                    BooleanOp::Intersect,
+                    eps,
+                ),
+            )
+        })
+        .collect();
+    session::set_failure_hook(None);
+
+    assert!(touching.as_ref().is_ok_and(Vec::is_empty), "{touching:?}");
+    assert_eq!(code, None, "an empty answer is not a failure");
+    assert_eq!(
+        called, 0,
+        "the failure callback is not called for an answer"
+    );
+    for (top, out) in slivers {
+        match out {
+            Err(Error::MergedVertexReaches { .. }) => {}
+            Ok(regions) => assert!(!regions.is_empty(), "top {top:e}: the overlap is lost"),
+            other => panic!("top {top:e}: {other:?}"),
+        }
     }
 }

@@ -6575,7 +6575,7 @@ mod tests {
     /// same (nothing said), its result this build's, tagged with the offset family; kept as
     /// 0.62.0 saved it, its tag would name none. Saved again by this build and opened, it is
     /// adopted as saved and not made again: its tag names the offset family, the one the model
-    /// cache requires of a Surface Extend (`required_family`).
+    /// cache requires of a Surface Extend (`required_families`).
     #[test]
     fn a_surface_extend_saved_by_0_62_0_rebuilds_once_when_opened() {
         let want = 250.0 * std::f64::consts::PI;

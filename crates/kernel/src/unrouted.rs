@@ -291,6 +291,14 @@ pub fn intersect_prism(body: &Body, plane: &Plane, region: &Region2, start: f64,
     solidcraft_kernel_solidcore::intersect_prism(body, plane, region, start, end)
 }
 
+/// [`solidcraft_kernel_solidcore::planar_regions_boolean`], marking the Boolean operation's family used, as the
+/// call with its history does: what a feature saved before this was marked names no boolean for it
+/// (`model_cache::required_families` makes those again).
+pub fn planar_regions_boolean(a: &[Region2], b: &[Region2], op: BoolOp, tolerance: f64) -> Result<Vec<Region2>> {
+    let _ = which(OpKind::Boolean);
+    solidcraft_kernel_solidcore::planar_regions_boolean(a, b, op, tolerance)
+}
+
 /// [`solidcraft_kernel_solidcore::planar_regions_boolean_with_history`], marking the Boolean operation's family used.
 #[allow(clippy::too_many_arguments)]
 pub fn planar_regions_boolean_with_history(a: &[Region2], b: &[Region2], op: BoolOp, tolerance: f64) -> Result<Vec<RegionWithHistory>> {

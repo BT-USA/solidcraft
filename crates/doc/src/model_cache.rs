@@ -1149,7 +1149,7 @@ impl SavedModel {
         let first = features
             .iter()
             .enumerate()
-            .position(|(i, r)| saved_results(r, doc.features.get(i).and_then(|f| required_family(&f.kind))).is_none())
+            .position(|(i, r)| saved_results(r, doc.features.get(i).map_or(&[], |f| required_families(&f.kind))).is_none())
             .unwrap_or(features.len());
         if first == 0 {
             return None;
@@ -2190,10 +2190,10 @@ impl Model {
                     sync_adopted_feature_bodies(f, &before, &mut known_feature_bodies, current);
                 }
             }
-            // A state saved before its feature's kind named its family (`required_family`) is not
+            // A state saved before its feature's kind named its family (`required_families`) is not
             // known to be this build's result: never taken as this build's own. Another build's
             // model, taken only to show at once, keeps it.
-            if fingerprints_match && state.is_some() && lacks_required_family(r, required_family(&f.kind)) {
+            if fingerprints_match && state.is_some() && lacks_required_family(r, required_families(&f.kind)) {
                 return Err(bad("saved model: results saved before their family was numbered need reevaluation"));
             }
             let mut state = state.map(|at| states.get(at).cloned().ok_or_else(|| bad("saved model: state"))).transpose()?;
@@ -2233,7 +2233,7 @@ impl Model {
                 skipped,
                 stale: false,
                 fingerprint: prev,
-                results: saved_results(r, required_family(&f.kind)),
+                results: saved_results(r, required_families(&f.kind)),
                 unkept: state.is_none(),
                 unkept_error: errored && !failed,
                 state: state.unwrap_or_else(|| before.clone()),
@@ -2533,30 +2533,35 @@ fn lost_records(lost: &[crate::LostProjection]) -> Json {
     )
 }
 
-/// The family every evaluated feature of `kind` names in its tag, for work no routed kernel
+/// The families every evaluated feature of `kind` names in its tag, for work no routed kernel
 /// operation marks, so a tag saved before it was named leaves it out (an empty tag holds under
 /// every later build): a sketch's solve; Delete Face's face removal; a sheet metal conversion,
 /// which reads a modelled thread as a plain hole by deleting its faces; the surfaces, lofts,
-/// meshes and repairs made by operations the router did not mark before. The evaluation adds it to
-/// each such feature's tag, and a saved record of that kind whose tag leaves it out is not known
+/// meshes and repairs made by operations the router did not mark before; and the planar region
+/// booleans (`kernel::planar_regions_boolean`) that ran unmarked, wherever a feature can reach one
+/// (the sheet metal kinds, a living hinge, the frame plates and a sweep's arc bends; the features
+/// after a sheet that cut or join its body, `absorb_sheet_cuts`, are made again with it). The evaluation adds them to
+/// each such feature's tag, and a saved record of that kind whose tag leaves one out is not known
 /// to hold ([`saved_results`]), so a design saved before evaluates it again once. One table for
 /// every such kind: add a line here, never a check of its own.
 ///
-/// Not covered: the sheet metal kinds (`SheetBase`, `SheetFlange`, `SheetContour`, `SheetFold`,
-/// `SheetUnfold`, `SheetHem`, `SheetPerforate`, `SheetTab`, `SheetJog`, `SheetBead`) build most of
-/// their geometry in `feature-sheet-metal`, which is no kernel family; their planar region
-/// booleans (`planar_regions_boolean_with_history`) now mark boolean, but they have no line here,
-/// so a sheet saved before is not made again. Every other kind that reached a solidcore operation
-/// outside [`kernel::which`] does so through a facade now (`kernel::unrouted`, the surface
-/// operations and sheets) and has its line above.
-pub(super) fn required_family(kind: &FeatureKind) -> Option<kernel::result_versions::Family> {
+/// Not listed, because they reach no planar region boolean: welds (not features: laid after
+/// them), drawing views, contact and interference checks, and reference images.
+pub(super) fn required_families(kind: &FeatureKind) -> &'static [kernel::result_versions::Family] {
     use kernel::result_versions::Family;
     match kind {
-        FeatureKind::Sketch { .. } => Some(Family::Sketch),
-        FeatureKind::DeleteFace { .. }
-        | FeatureKind::SheetConvert { .. }
-        | FeatureKind::SheetSurfaceConvert { .. }
-        | FeatureKind::SheetRecognize { .. } => Some(Family::Offset),
+        FeatureKind::Sketch { .. } => &[Family::Sketch],
+        // The sheet metal kinds read a modelled thread as a plain hole by deleting its faces
+        // (offset), and rebuild, join and cut a sheet through planar region booleans (boolean).
+        FeatureKind::SheetConvert { .. } | FeatureKind::SheetSurfaceConvert { .. } | FeatureKind::SheetRecognize { .. } => {
+            &[Family::Offset, Family::Boolean]
+        }
+        FeatureKind::DeleteFace { .. } => &[Family::Offset],
+        // Its flat sheets are planar patches (`kernel::patch_region`), sewn; and it pairs faces by
+        // the area their regions share.
+        FeatureKind::SurfaceMidsurface { .. } => &[Family::Make, Family::Boolean],
+        // Swept along arc bends it halves the profile by a planar region boolean.
+        FeatureKind::SurfaceSweep { .. } => &[Family::Make, Family::Boolean],
         // Surfaces and lofts made by operations the router did not mark before
         // (`kernel::unrouted`, the surface operations and sheets): tags saved then name no family.
         FeatureKind::Loft { .. }
@@ -2566,29 +2571,54 @@ pub(super) fn required_family(kind: &FeatureKind) -> Option<kernel::result_versi
         | FeatureKind::ReverseNormal { .. }
         | FeatureKind::SurfaceExtrude { .. }
         | FeatureKind::SurfaceRevolve { .. }
-        | FeatureKind::SurfaceSweep { .. }
         | FeatureKind::SurfaceLoft { .. }
         | FeatureKind::SurfaceRuled { .. }
         | FeatureKind::SurfaceBlend { .. }
         | FeatureKind::SurfaceBoundary { .. }
-        | FeatureKind::SurfaceNetwork { .. }
-        // Its flat sheets are planar patches (`kernel::patch_region`), sewn.
-        | FeatureKind::SurfaceMidsurface { .. } => Some(Family::Make),
+        | FeatureKind::SurfaceNetwork { .. } => &[Family::Make],
         FeatureKind::Unstitch { .. } | FeatureKind::SurfaceUntrim { .. } | FeatureKind::SurfaceTrim { .. } | FeatureKind::Split { .. } => {
-            Some(Family::Split)
+            &[Family::Split]
         }
         // A join of many bodies (`union_apart`, `join_apart`) went round the router.
-        FeatureKind::Combine { .. } => Some(Family::Boolean),
+        FeatureKind::Combine { .. } => &[Family::Boolean],
         // Surface Extend moves a face's edges out along its surface (`kernel::extend_surface`).
         FeatureKind::SurfaceOffset { .. }
         | FeatureKind::SurfaceMatch { .. }
         | FeatureKind::SurfaceFair { .. }
         | FeatureKind::SurfaceRebuild { .. }
         | FeatureKind::SurfaceMorph { .. }
-        | FeatureKind::SurfaceExtend { .. } => Some(Family::Offset),
+        | FeatureKind::SurfaceExtend { .. } => &[Family::Offset],
         // Meshes read and remade, and parts repaired: bodies built from records.
-        FeatureKind::MeshConvert { .. } | FeatureKind::MeshReduce { .. } | FeatureKind::Repair { .. } => Some(Family::Exchange),
-        _ => None,
+        FeatureKind::MeshConvert { .. } | FeatureKind::MeshReduce { .. } | FeatureKind::Repair { .. } => &[Family::Exchange],
+        // Planar region booleans (`kernel::planar_regions_boolean`, which marks the boolean family
+        // now) that earlier builds ran without marking it: a sheet's cuts and joins, a living
+        // hinge's plate, the plates and gussets of a frame, and the profile halved along a sweep's
+        // arc bends. Every sheet is made by one of the sheet metal kinds below, and a feature
+        // after it that takes material from the body holding it (a cut, a hole, a fillet: read
+        // back onto the sheet by `absorb_sheet_cuts`) runs the same boolean: a save that leaves
+        // the boolean out of the sheet's tag is taken only up to that feature, so what follows it
+        // is made again.
+        FeatureKind::SheetBase { .. }
+        | FeatureKind::SheetContour { .. }
+        | FeatureKind::SheetFlange { .. }
+        | FeatureKind::SheetCornerJoin { .. }
+        | FeatureKind::SheetHem { .. }
+        | FeatureKind::SheetPerforate { .. }
+        | FeatureKind::SheetFold { .. }
+        | FeatureKind::SheetPath { .. }
+        | FeatureKind::SheetJog { .. }
+        | FeatureKind::SheetTab { .. }
+        | FeatureKind::SheetBead { .. }
+        | FeatureKind::SheetUnfold { .. }
+        | FeatureKind::LivingHinge { .. }
+        | FeatureKind::FrameEndPlate { .. }
+        | FeatureKind::FrameGusset { .. }
+        | FeatureKind::FrameJointPlate { .. }
+        | FeatureKind::FrameMember { .. }
+        | FeatureKind::Sweep { .. }
+        | FeatureKind::Pipe { .. }
+        | FeatureKind::CableBody { .. } => &[Family::Boolean],
+        _ => &[],
     }
 }
 
@@ -2596,8 +2626,10 @@ pub(super) fn required_family(kind: &FeatureKind) -> Option<kernel::result_versi
 /// tag that holds for this build yet leaves that family out (saved before its kind named it), or
 /// with no tag at all (saved before results were tagged). A failure is saved without a tag and
 /// keeps the state before it, which no family made: it does not lack one.
-fn lacks_required_family(r: &Json, required: Option<kernel::result_versions::Family>) -> bool {
-    let Some(family) = required else { return false };
+fn lacks_required_family(r: &Json, required: &[kernel::result_versions::Family]) -> bool {
+    if required.is_empty() {
+        return false;
+    }
     let skipped = r.get("skipped").and_then(Json::as_bool).unwrap_or(false);
     let errored = r.get("errored").and_then(Json::as_bool).unwrap_or(false);
     if skipped || errored {
@@ -2605,14 +2637,14 @@ fn lacks_required_family(r: &Json, required: Option<kernel::result_versions::Fam
     }
     let Some(tag) = r.get("results") else { return true };
     let numbers: Option<Vec<(&str, u64)>> = tag.as_object().and_then(|t| t.iter().map(|(name, v)| v.as_u64().map(|v| (name.as_str(), v))).collect());
-    numbers.and_then(kernel::result_versions::from_tag).is_some_and(|used| !used.has(family))
+    numbers.and_then(kernel::result_versions::from_tag).is_some_and(|used| required.iter().any(|&family| !used.has(family)))
 }
 
 /// The kernel families a saved feature record's tag names, when it holds for this build
 /// ([`kernel::result_versions::from_tag`]): `None` for a record without one, or another build's,
-/// or one evaluated without naming `required` ([`required_family`]). A record skipped
+/// or one evaluated without naming `required` ([`required_families`]). A record skipped
 /// (suppressed, past the marker) evaluated nothing and needs no family.
-fn saved_results(r: &Json, required: Option<kernel::result_versions::Family>) -> Option<kernel::result_versions::Used> {
+fn saved_results(r: &Json, required: &[kernel::result_versions::Family]) -> Option<kernel::result_versions::Used> {
     let tag = r.get("results")?.as_object()?;
     let numbers: Option<Vec<(&str, u64)>> = tag.iter().map(|(name, v)| v.as_u64().map(|v| (name.as_str(), v))).collect();
     let used = kernel::result_versions::from_tag(numbers?)?;
@@ -3194,15 +3226,15 @@ mod tests {
         }
 
         // A sketch suppressed or past the marker solved nothing: it needs no sketch number.
-        let sketch_family = Some(Family::Sketch);
+        let sketch_family: &[Family] = &[Family::Sketch];
         assert!(saved_results(&json!({"results": {}, "skipped": true}), sketch_family).is_some());
         assert!(saved_results(&json!({"results": {}, "skipped": false}), sketch_family).is_none());
-        assert!(saved_results(&json!({"results": {}, "skipped": false}), None).is_some());
+        assert!(saved_results(&json!({"results": {}, "skipped": false}), &[]).is_some());
     }
 
     /// Delete Face and the sheet metal conversions (which read a modelled thread through a plate
     /// as a plain hole by deleting its faces) remove faces through no routed operation, so their
-    /// tags name the offset family whatever they ran (`required_family`). A save from before, with
+    /// tags name the offset family whatever they ran (`required_families`). A save from before, with
     /// no offset in the tag, is evaluated again once by the rebuild and never taken as this build's
     /// own model, while the window still shows it as saved.
     #[test]
@@ -3269,7 +3301,7 @@ mod tests {
     /// A surface extruded from a sketch was made by an operation the router did not mark
     /// (`kernel::extrude_sheet`), so 0.62.0 saved it with an empty tag that held under every
     /// later build. It now names the make family, both from the operation and from
-    /// `required_family`; a save without it is made again once by the rebuild, never taken as
+    /// `required_families`; a save without it is made again once by the rebuild, never taken as
     /// this build's own model, and still shown at once as saved.
     #[test]
     fn a_surface_extrude_names_the_make_family() {
@@ -3317,6 +3349,58 @@ mod tests {
         assert_eq!(Model::adopt_from_another_build(&doc, &untagged).expect("shown as saved").last_recomputed, 0);
         let kept = untagged.up_to_first_changed(&doc).expect("kept up to the surface");
         assert_eq!(Model::adopt(&doc, &kept).expect("taken").last_recomputed, 1, "only the surface");
+    }
+
+    /// The planar region boolean ran unmarked before it was marked, so a feature that can reach
+    /// one (a sheet's cut, a body made or cut with a sheet in it, a sweep's arc bends) saved a tag
+    /// that holds under every later boolean number, and a boolean result that changed would not
+    /// have been made again for it. The plain call marks the boolean family now, and the kinds
+    /// that can reach one name it whatever they ran (`required_families`): a save without it is
+    /// made again once by the rebuild, never taken as this build's own model.
+    #[test]
+    fn a_planar_region_boolean_names_the_boolean_family_and_older_saves_are_made_again() {
+        use kernel::result_versions::{Family, take_used, version};
+        let _ = take_used();
+        let square = |side: f64| cad_values::Region2 {
+            outer: cad_values::Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(side, 0.0), Vec2::new(side, side), Vec2::new(0.0, side)]),
+            holes: Vec::new(),
+        };
+        kernel::planar_regions_boolean(&[square(10.0)], &[square(5.0)], kernel::BoolOp::Cut, 1e-7).expect("a cut");
+        assert!(take_used().has(Family::Boolean), "the plain call marks the boolean family");
+
+        // A sheet converted from a plate is made through planar region booleans.
+        let mut doc = Document::new("sheet plate");
+        doc.add_feature(
+            FeatureKind::Box {
+                corner: [crate::Expr::from("0"), crate::Expr::from("0"), crate::Expr::from("0")],
+                length: "60".into(),
+                width: "40".into(),
+                height: "2".into(),
+                centred: false,
+                operation: Operation::NewBody,
+                turn: None,
+            },
+            None,
+        )
+        .unwrap();
+        let mut first = Model::new();
+        first.evaluate(&doc);
+        let body = crate::BodyName(first.state().bodies[0].name.clone());
+        doc.add_feature(FeatureKind::SheetRecognize { body, face: None, skip: Vec::new(), bends: Vec::new(), rule: None }, None).unwrap();
+        let mut model = Model::new();
+        model.evaluate(&doc);
+        assert!(model.results.iter().all(|r| r.error.is_none()), "{:?}", model.results.iter().map(|r| &r.error).collect::<Vec<_>>());
+        assert!(model.results[1].results.expect("evaluated here").has(Family::Boolean));
+        let saved = model.saved(&doc).expect("saved model");
+        assert_eq!(saved.records["features"][1]["results"]["boolean"], json!(version(Family::Boolean)));
+        assert_eq!(Model::adopt(&doc, &saved.up_to_first_changed(&doc).expect("kept")).expect("taken").last_recomputed, 0);
+
+        // As an earlier build saved it: the tag leaves the boolean out, and the sheet is made again.
+        let mut older = SavedModel { records: saved.records.clone(), bodies: saved.bodies.clone() };
+        older.records["features"][1]["results"].as_object_mut().expect("tag").remove("boolean");
+        let kept = older.up_to_first_changed(&doc).expect("kept up to the sheet");
+        assert_eq!(Model::adopt(&doc, &kept).expect("taken").last_recomputed, 1, "only the sheet");
+        assert!(Model::adopt(&doc, &older).is_err(), "never taken whole as this build's");
     }
 
     /// A 3D sketch whose 3D wire solve failed in a 0.62.0 save (`report.wires.ok` not `true`, an

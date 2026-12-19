@@ -1207,8 +1207,10 @@ fn crossings_odd(span: Vec<H2>, p: Point2) -> Option<bool> {
     Some(odd)
 }
 
-/// Most halvings of one boundary span in [`regions_overlap`].
-const MAX_OVERLAP_DEPTH: u32 = 40;
+/// Most halvings of one boundary span in [`regions_overlap`]. A span halved this often is
+/// under 2^-60 of its length, below the rounding of the coordinates it lies between, so the
+/// halving always reaches the `eps` of the rounding band of [`regions_share_no_area`] first.
+const MAX_OVERLAP_DEPTH: u32 = 60;
 
 /// Most pieces one boundary walk in [`pieces_against`] takes; past it the overlap is not decided.
 /// Two boundaries running side by side closer than `eps` but not within `eps / 2` keep halving
@@ -1252,6 +1254,125 @@ fn hull_box(c: &[H2]) -> (Point2, Point2) {
 
 fn boxes_meet(a: (Point2, Point2), b: (Point2, Point2), m: f64) -> bool {
     a.0.x <= b.1.x + m && b.0.x <= a.1.x + m && a.0.y <= b.1.y + m && b.0.y <= a.1.y + m
+}
+
+/// How a direction `v` lies against a direction `u`, turning anticlockwise from `u`: the same
+/// way, to its left (up to a half turn), the opposite way, or to its right. `None` where `v`
+/// is nearer `u`'s line than rounding can tell and is not exactly on it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Turn {
+    Same,
+    Left,
+    Opposite,
+    Right,
+}
+
+fn turn_of(u: Point2, v: Point2) -> Option<Turn> {
+    let cross = u.x * v.y - u.y * v.x;
+    let dot = u.x * v.x + u.y * v.y;
+    if cross == 0.0 {
+        return match dot {
+            d if d > 0.0 => Some(Turn::Same),
+            d if d < 0.0 => Some(Turn::Opposite),
+            _ => None,
+        };
+    }
+    if cross.abs() <= 1e-9 * det::hypot(u.x, u.y) * det::hypot(v.x, v.y) {
+        return None;
+    }
+    Some(if cross > 0.0 { Turn::Left } else { Turn::Right })
+}
+
+/// Whether the direction `x` lies strictly inside the sweep anticlockwise from `u` to `w`
+/// (`u` and `w` not the same way); `None` where that is not told from the directions' rounding.
+fn strictly_inside_sweep(u: Point2, w: Point2, x: Point2) -> Option<bool> {
+    let (tx, tw) = (turn_of(u, x)?, turn_of(u, w)?);
+    if tw == Turn::Same {
+        return None;
+    }
+    Some(if tx == Turn::Same {
+        false
+    } else if tx != tw {
+        tx < tw
+    } else if tx == Turn::Opposite {
+        false
+    } else {
+        // both on one side of `u`'s line: `x` comes first where `w` is turned anticlockwise
+        // from it
+        turn_of(x, w)? == Turn::Left
+    })
+}
+
+/// The directions, from `v`, along which `r`'s boundary leaves `v` and along which it arrives
+/// there (reversed), where `v` is the end of exactly one span of one loop and the start of
+/// exactly one: its interior at `v` is the sweep anticlockwise from the first to the second.
+/// `None` where `v` is not such a corner of `r`.
+fn corner_directions(r: &Region2, v: Point2) -> Option<(Point2, Point2)> {
+    let toward = |c: &[H2]| {
+        c.iter()
+            .map(|q| point_of(*q))
+            .find(|q| *q != v)
+            .map(|q| Point2::new(q.x - v.x, q.y - v.y))
+    };
+    let (mut leaving, mut arriving) = (Vec::new(), Vec::new());
+    for span in boundary_spans(r)? {
+        if point_of(*span.first()?) == v {
+            leaving.push(toward(&span)?);
+        }
+        if point_of(*span.last()?) == v {
+            let mut back = span.clone();
+            back.reverse();
+            arriving.push(toward(&back)?);
+        }
+    }
+    match (leaving.as_slice(), arriving.as_slice()) {
+        ([out], [back]) => Some((*out, *back)),
+        _ => None,
+    }
+}
+
+/// Whether the interiors of `a` and `b` overlap beside their common corner `v` (a vertex of
+/// both), told from the directions of the edges leaving and arriving there: they do where
+/// either's sweep starts inside the other's or the two start the same way, and do not where the
+/// sweeps only share an edge's direction or none. `None` where `v` is not a plain corner of
+/// both or a direction is too near another's to tell.
+fn corners_overlap(a: &Region2, b: &Region2, v: Point2) -> Option<bool> {
+    let ((ua, wa), (ub, wb)) = (corner_directions(a, v)?, corner_directions(b, v)?);
+    if turn_of(ua, wa)? == Turn::Same || turn_of(ub, wb)? == Turn::Same {
+        return None;
+    }
+    if turn_of(ua, ub)? == Turn::Same {
+        return Some(true);
+    }
+    Some(strictly_inside_sweep(ua, wa, ub)? || strictly_inside_sweep(ub, wb, ua)?)
+}
+
+/// The one point that is the end of a span of both `a`'s boundary and `b`'s (exactly the same
+/// point) and lies within `reach` of one of `near`; `None` where there is none, where there are
+/// several, or where a boundary is not read.
+fn shared_vertex_near(a: &Region2, b: &Region2, near: &[Point2], reach: f64) -> Option<Point2> {
+    let ends = |r: &Region2| -> Option<Vec<Point2>> {
+        let mut out = Vec::new();
+        for span in boundary_spans(r)? {
+            out.push(point_of(*span.first()?));
+            out.push(point_of(*span.last()?));
+        }
+        Some(out)
+    };
+    let (ea, eb) = (ends(a)?, ends(b)?);
+    let mut found: Vec<Point2> = Vec::new();
+    for v in ea {
+        let close = near
+            .iter()
+            .any(|q| (q.x - v.x).abs() <= reach && (q.y - v.y).abs() <= reach);
+        if close && eb.contains(&v) && !found.contains(&v) {
+            found.push(v);
+        }
+    }
+    match found.as_slice() {
+        [v] => Some(*v),
+        _ => None,
+    }
 }
 
 /// Whether `r` holds `p` by the even–odd rule over all its loops; `None` on its boundary.
@@ -1564,11 +1685,22 @@ pub fn regions_overlap(a: &Region2, b: &Region2, eps: f64) -> Option<bool> {
             let at = |q: Point2| (q.x - pa.0.x) * u.x + (q.y - pa.0.y) * u.y;
             let (s, e) = (at(pb.0), at(pb.1));
             let (from, to) = (e.min(s).max(0.0), e.max(s).min(la));
-            // (not upstream: nor a stretch within `4 eps`, as at a corner where an edge leaves
-            // another at an angle: the point `2 eps` inside would stand beside the corner and
-            // not beside a run, so it shows nothing of the area the two share)
-            if to - from <= (0.25 * la.min(lb)).max(4.0 * eps) {
+            if to - from <= 0.25 * la.min(lb) {
                 return false;
+            }
+            // a short stretch beside a corner both boundaries pass through is decided by the
+            // directions of their edges there, not by a point beside it
+            if to - from <= 8.0 * eps {
+                let ends = [pa.0, pa.1, pb.0, pb.1];
+                // with no corner of both there, or several (a region a few eps across), the probe
+                // beside the stretch says yes where it can, and else the pair is undecided
+                if let Some(v) = shared_vertex_near(a, b, &ends, 8.0 * eps) {
+                    let Some(shared) = corners_overlap(a, b, v) else {
+                        undecided = true;
+                        return false;
+                    };
+                    return shared;
+                }
             }
             let t = 0.5 * (from + to);
             let probe = Point2::new(
@@ -1592,13 +1724,39 @@ pub fn regions_overlap(a: &Region2, b: &Region2, eps: f64) -> Option<bool> {
     }
 }
 
+/// How wide (mm) the band round a boundary is, inside which [`regions_share_no_area`] cannot
+/// tell two boundaries apart: 64 units in the last place of the largest coordinate of
+/// `regions`, which is the least a coordinate is known to. `None` where a region is malformed
+/// or every coordinate is zero.
+fn rounding_band<'a>(regions: impl Iterator<Item = &'a Region2>) -> Option<f64> {
+    let mut reach = 0.0_f64;
+    for region in regions {
+        for span in boundary_spans(region)? {
+            let (lo, hi) = hull_box(&span);
+            for c in [lo.x, lo.y, hi.x, hi.y] {
+                reach = reach.max(c.abs());
+            }
+        }
+    }
+    let band = 64.0 * f64::EPSILON * reach;
+    (band.is_finite() && band > 0.0).then_some(band)
+}
+
 /// Whether no region of `a` shares area with any region of `b`, each region read as one wound
-/// its outer loop counter-clockwise and its holes clockwise whichever way it was given
-/// ([`regions_overlap`] at `eps`, decided for every pair): what the two have in common is
-/// empty, the regions only touching or lying apart. `false` where a pair is not decided or a
-/// loop's sense is not.
+/// its outer loop counter-clockwise and its holes clockwise whichever way it was given: what
+/// the two have in common is empty, the regions only touching or lying apart. Proved to the
+/// rounding of their own coordinates and no looser ([`regions_overlap`] at [`rounding_band`],
+/// decided for every pair), so any sliver of area two regions share, however thin and however
+/// far inside a tolerance, is area they share. `false` where a pair is not decided or a loop's
+/// sense is not.
 #[must_use]
-pub fn regions_share_no_area(a: &[Region2], b: &[Region2], eps: f64) -> bool {
+pub fn regions_share_no_area(a: &[Region2], b: &[Region2]) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return true;
+    }
+    let Some(eps) = rounding_band(a.iter().chain(b)) else {
+        return false;
+    };
     // a loop that runs the other way than the sense it should have is reversed
     let wound = |r: &Region2| -> Option<Region2> {
         let toward = |lp: &Loop2, counter: bool| -> Option<Loop2> {
