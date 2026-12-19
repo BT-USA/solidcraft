@@ -20,6 +20,7 @@
 use solidcore::blend::fillet_section::interval::Ivl;
 use solidcore::boolean::api_brep::{boolean_2d, boolean_2d_with_edge_history, Boolean2dOutcome};
 use solidcore::boolean::edge_history::{BoundaryHistory, EdgeSources};
+use solidcore::error::boolean::BooleanFailure;
 use solidcore::error::Reason;
 use solidcore::eval::Frame;
 use solidcore::kernel::{Kernel, Tolerances};
@@ -546,7 +547,20 @@ fn planar_regions_boolean_impl(
             Ok(s) => s,
             Err(e) => return Ok(Out(Err(e))),
         };
-        let Some(r) = combine_working(k, sa, sb, op, &mut history)? else {
+        let combined = match combine_working(k, sa, sb, op, &mut history) {
+            Ok(combined) => combined,
+            // a merged corner that reaches one it does not bound is named, with the
+            // tolerance that would fit, not a bare status
+            Err(e) => {
+                return match e.boolean_failure() {
+                    Some(&BooleanFailure::MergedVertexReaches { needed, fits_below }) => {
+                        Ok(Out(Err(Error::MergedVertexReaches { needed, fits_below })))
+                    }
+                    _ => Err(e),
+                };
+            }
+        };
+        let Some(r) = combined else {
             return Ok(Out(Ok((Vec::new(), None))));
         };
         // Carry only actual edge IDs through loop splits and ordering. Expand

@@ -4137,7 +4137,20 @@ fn band_union_rows() {
                             }
                         }
                     }
-                    (BandRow::MergedCorner, Err(_)) => {}
+                    (
+                        BandRow::MergedCorner,
+                        Err(Error::MergedVertexReaches { needed, fits_below }),
+                    ) => {
+                        // the tolerance that fits is below the one it needs, or none does
+                        assert!(
+                            needed.is_finite() && fits_below.is_none_or(|below| below < needed),
+                            "{what}: needed {needed:e} fits below {fits_below:?}"
+                        );
+                        assert!(
+                            fits_below.is_some(),
+                            "{what}: a tolerance below {needed:e} fits"
+                        );
+                    }
                     (BandRow::PlanarRead, Err(Error::Unsupported(why))) => {
                         assert_eq!(why, "an edge not read exactly in the plane", "{what}");
                     }

@@ -497,6 +497,20 @@ pub enum Error {
     /// `BooleanFailure::ResultBoundsNoMaterial`, `solid_result_holds`, solidcraft#31708).
     /// Status `SM_ERR`.
     ResultBoundsNoMaterial,
+    /// A planar Boolean ([`crate::prism::planar_regions_boolean`]) in which two vertices that
+    /// lie within a tolerance of each other merge into one, and the merged vertex's tolerance
+    /// would reach a vertex it does not bound (the kernel's
+    /// `BooleanFailure::MergedVertexReaches`). A Boolean of solids still reports it as
+    /// [`Error::Status`], which a blend that retries reads. Status `SM_ERR`.
+    MergedVertexReaches {
+        /// The tolerance the merged vertex needs.
+        needed: f64,
+        /// A tolerance below which the merged vertex reaches no vertex it does not bound:
+        /// anything below it fits, nothing at it. `None` where no tolerance fits (a vertex it
+        /// would reach is closer than its own tolerance), and `needed` may be any number the
+        /// kernel measured, not finite included.
+        fits_below: Option<f64>,
+    },
     /// A record the conversion cannot carry to the kernel, and why.
     Record(String),
     /// The kernel panicked; the session caught it: the call, then the panic's message.
@@ -762,6 +776,7 @@ impl Error {
             Error::SectionLayersDiffer { .. } => "SectionLayersDiffer",
             Error::LoopLeftOpen(..) => "LoopLeftOpen",
             Error::ResultBoundsNoMaterial => "ResultBoundsNoMaterial",
+            Error::MergedVertexReaches { .. } => "MergedVertexReaches",
             Error::Record(..) => "Record",
             Error::Internal(..) => "Internal",
             Error::Unported(..) => "Unported",
@@ -984,6 +999,7 @@ impl Error {
             | Error::AxisNormalToProfile
             | Error::SectionLayersDiffer { .. }
             | Error::LoopLeftOpen(..)
+            | Error::MergedVertexReaches { .. }
             | Error::LawCornerWhereItCloses { .. }
             | Error::Record(..)
             | Error::EdgeNotBlendable { .. }
@@ -1936,6 +1952,21 @@ impl std::fmt::Display for Error {
             Error::ResultBoundsNoMaterial => f.write_str(
                 solidcore::error::boolean::BooleanFailure::RESULT_BOUNDS_NO_MATERIAL,
             ),
+            Error::MergedVertexReaches { needed, fits_below } => match fits_below {
+                Some(below) => write!(
+                    f,
+                    "two corners within the tolerance of each other would merge into one that \
+                     needs a tolerance of {needed:e} to cover them and so reaches a corner it \
+                     does not bound; a tolerance below {below:e} would not"
+                ),
+                None => write!(
+                    f,
+                    "two corners within the tolerance of each other would merge into one that \
+                     needs a tolerance of {needed:e} to cover them and so reaches a corner it \
+                     does not bound, and no tolerance avoids that: a corner it would reach is \
+                     closer than its own tolerance"
+                ),
+            },
             Error::NotOneFoot { found } => write!(
                 f,
                 "a classification found {found} nearest points on the face's surface, where one is needed"
@@ -2327,7 +2358,7 @@ pub fn is_axis_inside_face(e: &SolidError) -> bool {
 #[cfg(test)]
 mod named_primitive_refusal_tests {
     use super::{status, Error};
-    use solidcore::error::{primitive::PrimitiveFailure, Failure, Reason};
+    use solidcore::error::{boolean::BooleanFailure, primitive::PrimitiveFailure, Failure, Reason};
 
     fn typed(failure: PrimitiveFailure) -> Error {
         status(
@@ -2348,6 +2379,37 @@ mod named_primitive_refusal_tests {
             e.to_string().contains("square to the profile's plane"),
             "{e}"
         );
+    }
+
+    /// A merged vertex that reaches too far stays a bare status for the callers that read the
+    /// generic one (a blend that retries); only the planar Boolean names it.
+    #[test]
+    fn a_merged_vertex_reaching_too_far_is_a_status_here_and_says_its_numbers_when_named() {
+        for (needed, fits_below) in [
+            (1.5e-5, Some(1e-5)),
+            (1.5e-5, None),
+            (f64::NAN, None),
+            (f64::INFINITY, Some(f64::NAN)),
+        ] {
+            let kernel = Failure::new(
+                "boolean::topology_intersector::p1",
+                Reason::Boolean(BooleanFailure::MergedVertexReaches { needed, fits_below }),
+            )
+            .into_error();
+            assert!(status(kernel).is_generic_kernel_failure());
+            let named = Error::MergedVertexReaches { needed, fits_below };
+            assert!(!named.is_generic_kernel_failure());
+            let said = named.to_string();
+            assert!(
+                said.contains("reaches a corner it does not bound"),
+                "{said}"
+            );
+            assert_eq!(
+                said.contains("a tolerance below"),
+                fits_below.is_some(),
+                "{said}"
+            );
+        }
     }
 
     #[test]
@@ -3321,6 +3383,13 @@ mod remedy_tests {
             ),
             // a Boolean of solids keeping faces with every region void: the kernel's fault
             (Error::ResultBoundsNoMaterial, REPORT),
+            (
+                Error::MergedVertexReaches {
+                    needed: 1.5e-5,
+                    fits_below: Some(1e-5),
+                },
+                None,
+            ),
             (Error::Record("why".into()), None),
             // a panic: the kernel's fault
             (Error::Internal("fillet: panicked".into()), REPORT),
