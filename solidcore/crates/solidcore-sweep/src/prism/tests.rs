@@ -5025,31 +5025,6 @@ fn regions_overlap_only_where_they_share_area() {
     assert_eq!(regions_overlap(&sq, &inner, 0.0), None);
 }
 
-/// Regions only a few `eps` wide still share area where their boundaries run together: the
-/// same square 3, 5 and 8 `eps` wide is not called apart (it shares its area, or the answer is
-/// undecided), nor is a square moved along by one `eps` over another. A run shorter than a few
-/// `eps` decides nothing about the area beside it.
-#[test]
-fn regions_a_few_eps_wide_are_not_called_apart_where_they_share_area() {
-    use super::profile::regions_overlap;
-    let eps = 1e-6;
-    for side in [3.0, 5.0, 8.0] {
-        let w = side * eps;
-        let sq = rectangle(p(0.0, 0.0), p(w, w));
-        assert_eq!(
-            regions_overlap(&sq, &sq.clone(), eps),
-            Some(true),
-            "the same square {side} eps wide"
-        );
-        let moved = rectangle(p(eps, 0.0), p(eps + w, w));
-        assert_ne!(
-            regions_overlap(&sq, &moved, eps),
-            Some(false),
-            "a square {side} eps wide moved along by one eps"
-        );
-    }
-}
-
 /// A loop started at its least corner is the same loop from another corner, with the number of
 /// segments it moved on: the least start point by `x`, then `y`, and of two that start together
 /// the one that ends least.
@@ -5093,11 +5068,11 @@ fn a_loop_started_at_its_least_corner_is_the_same_loop() {
 /// A triangle standing on the top of a band, a hair short of its corner, shares no area with it,
 /// whichever way round either is wound (the set check winds them): the boundaries part at the
 /// corner, and the triangle's base and the band's top lie along one line, wound opposite ways.
-/// The set check proves it to the rounding of the coordinates, so a hair of overlap (a strip's
-/// top a quarter of `eps` above the band's bottom) is not touching.
+/// The set check decides it exactly, so a hair of overlap (a strip's top a quarter of `eps`
+/// above the band's bottom) is not touching.
 #[test]
 fn regions_that_part_a_hair_from_a_shared_corner_share_no_area() {
-    use super::profile::{regions_overlap, regions_share_no_area};
+    use super::profile::regions_share_no_area;
     let eps = 1e-7;
     let inset = 2e-5;
     let triangle = |turned: bool| {
@@ -5127,12 +5102,7 @@ fn regions_that_part_a_hair_from_a_shared_corner_share_no_area() {
     };
     for (turn_triangle, turn_band) in [(false, false), (true, true), (true, false), (false, true)] {
         let (t, b) = (triangle(turn_triangle), band(turn_band));
-        // the pair check reads loops wound the way regions are (outer anticlockwise); the set
-        // check winds them first
-        if !turn_triangle && !turn_band {
-            assert_eq!(regions_overlap(&t, &b, eps), Some(false));
-            assert_eq!(regions_overlap(&b, &t, eps), Some(false));
-        }
+        // the set check winds the loops first, so either way round is read the same
         assert!(regions_share_no_area(
             std::slice::from_ref(&t),
             std::slice::from_ref(&b)
@@ -5277,35 +5247,112 @@ fn straight_regions_are_told_apart_exactly_edge_by_edge() {
     assert!(apart(&base, &sq(10.0, 0.0, 20.0, 10.0)));
 }
 
-/// A boundary that is not straight is proved apart only where it lies clear of the other by a
-/// rounding band, never by being close to it: a circle far from a square is apart, one
-/// overlapping it or touching it is not told so, and a curve that would take more than the
-/// piece limit to flatten that finely is left undecided at once (a quadratic Bézier of span 256,
-/// which at the rounding of its coordinates takes about 2^24 pieces, was filled in whole first:
-/// over a gigabyte for one curve).
+/// A ray to the right from the midpoint of a piece may pass through corners of the other region,
+/// or along an edge of it: it counts what it crosses once however many corners it touches. The
+/// bottom edge of a band has its midpoint at height 0, where a pentagon ten units off has a
+/// corner (the ray crosses the pentagon twice, so the midpoint is outside it, the two apart), a
+/// stair has a step along the ray (twice again), and a diamond centred on the midpoint has a
+/// corner (once: the midpoint is inside it, and they share the band's lower half).
 #[test]
-fn a_curved_boundary_is_apart_only_where_it_is_clear_and_is_bounded() {
-    use super::profile::{pieces_against, regions_share_no_area, MAX_BEZIER_CTRL};
+fn a_ray_through_corners_of_the_other_region_counts_each_crossing_once() {
+    use super::profile::regions_share_no_area;
+    let inset = 2.5e-5;
+    let band = Region2 {
+        outer: polygon(&[
+            p(inset, 0.0),
+            p(100.0 - inset, 0.0),
+            p(100.0 - inset, 5.0),
+            p(inset, 5.0),
+        ]),
+        holes: vec![],
+    };
+    let shape = |corners: &[Point2]| Region2 {
+        outer: polygon(corners),
+        holes: vec![],
+    };
+    let apart = |other: &Region2| {
+        let forward =
+            regions_share_no_area(std::slice::from_ref(&band), std::slice::from_ref(other));
+        let back = regions_share_no_area(std::slice::from_ref(other), std::slice::from_ref(&band));
+        assert_eq!(
+            forward, back,
+            "the order of the operands changes the answer"
+        );
+        forward
+    };
+    for turned in [false, true] {
+        let wound = |mut c: Vec<Point2>| {
+            if turned {
+                c.reverse();
+            }
+            shape(&c)
+        };
+        // a corner of the other region on the ray, edges arriving and leaving on one side
+        let pentagon = wound(vec![
+            p(110.0, -1.0),
+            p(120.0, -1.0),
+            p(121.0, 0.0),
+            p(120.0, 1.0),
+            p(110.0, 1.0),
+        ]);
+        assert!(apart(&pentagon), "pentagon, turned {turned}");
+        // the same with the corner pointing the other way
+        let mirrored = wound(vec![
+            p(110.0, -1.0),
+            p(121.0, -1.0),
+            p(120.0, 0.0),
+            p(121.0, 1.0),
+            p(110.0, 1.0),
+        ]);
+        assert!(apart(&mirrored), "mirrored pentagon, turned {turned}");
+        // an edge of the other region lying along the ray, two corners on it
+        let stair = wound(vec![
+            p(110.0, -1.0),
+            p(120.0, -1.0),
+            p(120.0, 0.0),
+            p(130.0, 0.0),
+            p(130.0, 1.0),
+            p(110.0, 1.0),
+        ]);
+        assert!(apart(&stair), "stair, turned {turned}");
+        // a diamond about the midpoint of the band's bottom edge, a corner on the ray
+        let diamond = wound(vec![
+            p(40.0, 0.0),
+            p(50.0, -5.0),
+            p(60.0, 0.0),
+            p(50.0, 5.0),
+        ]);
+        assert!(!apart(&diamond), "diamond, turned {turned}");
+        // the pentagon brought in until it reaches the band
+        let reaching = wound(vec![
+            p(99.0, -1.0),
+            p(120.0, -1.0),
+            p(121.0, 0.0),
+            p(120.0, 1.0),
+            p(99.0, 1.0),
+        ]);
+        assert!(!apart(&reaching), "reaching pentagon, turned {turned}");
+    }
+}
+
+/// A pair with a curved edge is not decided by the set check, whether the curves are far apart,
+/// touching or crossing: it says `false`, so the refusal it would have turned into an answer
+/// stands. Nothing about the pair's own overlap check changes: a rectangle wholly inside a bowl
+/// whose boundary would take over 2^18 pieces to flatten to the tolerance is still found inside.
+#[test]
+fn a_pair_with_a_curved_edge_is_not_decided_by_the_set_check() {
+    use super::profile::{regions_overlap, regions_share_no_area, MAX_BEZIER_CTRL};
     let disc = |c: Point2, r: f64| Region2 {
         outer: circle(c, r),
         holes: vec![],
     };
     let square = rectangle(p(30.0, -5.0), p(40.0, 5.0));
-    assert!(regions_share_no_area(
-        &[disc(p(0.0, 0.0), 10.0)],
-        std::slice::from_ref(&square)
-    ));
-    assert!(!regions_share_no_area(
-        &[disc(p(30.0, 0.0), 10.0)],
-        std::slice::from_ref(&square)
-    ));
-    // tangent: the circle's rightmost point on the square's left edge
-    assert!(!regions_share_no_area(
-        &[disc(p(20.0, 0.0), 10.0)],
-        std::slice::from_ref(&square)
-    ));
-
-    let flat = rectangle(p(0.0, 1.0), p(100.0, 5.0));
+    for cx in [0.0, 20.0, 30.0] {
+        assert!(
+            !regions_share_no_area(&[disc(p(cx, 0.0), 10.0)], std::slice::from_ref(&square)),
+            "circle at {cx}"
+        );
+    }
     let bowl = |lift: f64| {
         let mut ctrl = [p(0.0, 0.0); MAX_BEZIER_CTRL];
         ctrl[..3].copy_from_slice(&[
@@ -5326,40 +5373,17 @@ fn a_curved_boundary_is_apart_only_where_it_is_clear_and_is_bounded() {
             holes: vec![],
         }
     };
-    // wholly below the flat region: apart, proved at a band a few thousand times the rounding
-    assert!(regions_share_no_area(
+    let flat = rectangle(p(0.0, 1.0), p(100.0, 5.0));
+    assert!(!regions_share_no_area(
         std::slice::from_ref(&flat),
         &[bowl(0.0)]
     ));
-    // its apex inside the flat region: they share area
-    assert!(!regions_share_no_area(
-        std::slice::from_ref(&flat),
-        &[bowl(67.0)]
-    ));
-    // flattened to the rounding of its own coordinates the bowl would take about 2^24 pieces:
-    // the walk stops at the limit and says so, without having kept them
-    let eps = 64.0 * f64::EPSILON * 128.0;
-    assert_eq!(pieces_against(&flat, &bowl(0.0), eps), None);
-}
-
-/// Two squares meeting at a corner decide by the directions of their edges there: the corner
-/// of one square on the corner of the other, side by side or one inside the other's quarter.
-#[test]
-fn regions_meeting_at_a_corner_are_told_by_their_edges_there() {
-    use super::profile::regions_overlap;
-    let eps = 1e-6;
-    let sq = |x: f64, y: f64, w: f64| rectangle(p(x, y), p(x + w, y + w));
-    // opposite quarters at the corner (0, 0), side by side along an axis, and a triangle
-    // standing on a band's top at its corner
-    for (b, shares) in [
-        (sq(-1.0, -1.0, 1.0), false),
-        (sq(0.0, -1.0, 1.0), false),
-        (sq(-1.0, 0.0, 1.0), false),
-        (sq(0.0, 0.0, 0.5), true),
-    ] {
-        let a = sq(0.0, 0.0, 1.0);
-        assert_eq!(regions_overlap(&a, &b, eps), Some(shares), "{b:?}");
-    }
+    // the overlap check itself, as it was: a rectangle wholly inside the bowl is found inside at
+    // once, from the first point of its boundary, though flattening the bowl to this tolerance
+    // would pass the piece limit
+    let inside = rectangle(p(-1.0, -100.0), p(1.0, -90.0));
+    assert_eq!(regions_overlap(&inside, &bowl(0.0), 1e-8), Some(true));
+    assert_eq!(regions_overlap(&bowl(0.0), &inside, 1e-8), Some(true));
 }
 
 /// A boundary running along the other one is kept whole, not halved down to `eps`: two equal

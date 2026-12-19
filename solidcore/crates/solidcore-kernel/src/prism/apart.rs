@@ -33,9 +33,12 @@ use std::cmp::Ordering;
 /// products of them, stay inside the range of the exact products.
 const MAX_COORDINATE: f64 = 1e100;
 
-/// The most pairs of edges (one of each region) examined. Each pair is two box comparisons
-/// unless the boxes meet; past this the answer is not decided here.
-const MAX_EDGE_PAIRS: usize = 1 << 22;
+/// The most visits of one region's edge in deciding a pair, each a box comparison and, where the
+/// boxes meet, a few exact determinants (about a microsecond at the most): 2^22 of them are
+/// a few seconds in the worst case, and a profile of a few hundred edges, which visits each edge
+/// of the other once per edge and once per piece, uses a small part of that. Past it the answer is
+/// not decided here, and the refusal stands as it did before the answer was asked for.
+const MAX_EDGE_VISITS: usize = 1 << 22;
 
 /// A directed edge: its start and end.
 type Edge = (Point2, Point2);
@@ -46,10 +49,8 @@ type Edge = (Point2, Point2);
 #[must_use]
 pub(super) fn straight_regions_apart(a: &Region2, b: &Region2) -> Option<bool> {
     let (p, q) = (straight_edges(a)?, straight_edges(b)?);
-    if p.len().saturating_mul(q.len()) > MAX_EDGE_PAIRS {
-        return None;
-    }
-    Some(!(shares_from(&p, &q)? || shares_from(&q, &p)?))
+    let mut budget = MAX_EDGE_VISITS;
+    Some(!(shares_from(&p, &q, &mut budget)? || shares_from(&q, &p, &mut budget)?))
 }
 
 /// The directed edges of a region's loops, or `None` where a segment is not a line, a loop does
@@ -168,11 +169,12 @@ enum Place {
 /// Whether the boundary `from` shows area shared with the region whose edges are `into`: an
 /// edge properly crossing one of theirs, or a piece of it inside that region or running the
 /// same way along its boundary. `None` where a determinant is out of range or the region's
-/// edges are not as a valid region has them.
-fn shares_from(from: &[Edge], into: &[Edge]) -> Option<bool> {
+/// edges are not as a valid region has them, or `budget` visits of an edge of `into` are used up.
+fn shares_from(from: &[Edge], into: &[Edge], budget: &mut usize) -> Option<bool> {
     for &(p, q) in from {
         let line = span(p, q);
         let mut cuts = vec![p, q];
+        *budget = budget.checked_sub(into.len())?;
         for &(u, v) in into {
             if !meet(line, span(u, v)) {
                 continue;
@@ -205,6 +207,7 @@ fn shares_from(from: &[Edge], into: &[Edge]) -> Option<bool> {
         cuts.sort_by(|m, n| along(m).total_cmp(&along(n)));
         cuts.dedup();
         for (&s, &t) in cuts.iter().zip(cuts.iter().skip(1)) {
+            *budget = budget.checked_sub(into.len())?;
             match place(s, t, (p, q), into)? {
                 Place::Inside | Place::Along { same_way: true } => return Some(true),
                 Place::Outside | Place::Along { same_way: false } => {}
@@ -238,11 +241,14 @@ fn place(s: Point2, t: Point2, (p, q): Edge, into: &[Edge]) -> Option<Place> {
                 same_way: sign(&dot) > 0,
             });
         }
-        // a ray from the midpoint to the right crosses the edge when the edge spans the
-        // midpoint's height (one end at or below it, the other above) and the midpoint is left of
-        // an edge going up, or right of one going down
+        // a ray from the midpoint to the right crosses the edge when exactly one end of it is
+        // strictly below the midpoint's height (an end at that height counts as above it, so a
+        // ray through a corner crosses the two edges there once where they leave it on opposite
+        // sides of the ray, and twice or not at all where on one) and the midpoint is left of an edge going up, or right of one
+        // going down. The tests before it only leave out an edge that cannot satisfy it: the
+        // midpoint's height lies in the piece's, and its x is at least the piece's least.
         let (low, high) = (u.y.min(v.y), u.y.max(v.y));
-        if low > piece.1.y || high <= piece.0.y || u.x.max(v.x) < piece.0.x {
+        if low >= piece.1.y || high < piece.0.y || u.x.max(v.x) < piece.0.x {
             continue;
         }
         let (above_u, above_v) = (mid.above(u.y), mid.above(v.y));

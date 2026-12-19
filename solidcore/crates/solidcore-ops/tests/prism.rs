@@ -4690,6 +4690,24 @@ fn an_intersection_is_called_empty_only_where_no_area_is_shared() {
     );
     let code = session::take_failure_code();
     let called = *calls.lock().unwrap();
+    // a pentagon ten units away from the band, with a corner at the height of the band's bottom
+    // edge: the ray to the right from that edge's midpoint crosses the pentagon twice (at its
+    // left side and at the corner, where one edge arrives from below and the other leaves up
+    // and counts once), so the midpoint is outside it and the two only lie apart
+    let pentagon = planar_regions_boolean(
+        &operand,
+        std::slice::from_ref(&region(&[
+            v(110.0, -1.0),
+            v(120.0, -1.0),
+            v(121.0, 0.0),
+            v(120.0, 1.0),
+            v(110.0, 1.0),
+        ])),
+        BooleanOp::Intersect,
+        eps,
+    );
+    let pentagon_code = session::take_failure_code();
+    let pentagon_called = *calls.lock().unwrap() - called;
     // overlapping by a sliver inside the tolerance's band, and by more; and again with a square
     // far away in the other operand, which does not widen what the pair is proved to
     let far = region(&[
@@ -4726,11 +4744,41 @@ fn an_intersection_is_called_empty_only_where_no_area_is_shared() {
         called, 0,
         "the failure callback is not called for an answer"
     );
+    assert!(pentagon.as_ref().is_ok_and(Vec::is_empty), "{pentagon:?}");
+    assert_eq!(pentagon_code, None, "an empty answer is not a failure");
+    assert_eq!(pentagon_called, 0, "nor is it called back for");
     for (top, out) in slivers {
         match out {
             Err(Error::MergedVertexReaches { .. }) => {}
             Ok(regions) => assert!(!regions.is_empty(), "top {top:e}: the overlap is lost"),
             other => panic!("top {top:e}: {other:?}"),
+        }
+    }
+}
+
+/// A circle and a square that part, touch, or overlap are answered by the planar boolean as they
+/// were before straight-edged pairs were decided exactly: a curved pair is not decided by the
+/// check that turns a refused intersection into an empty one, and is not refused here.
+#[test]
+fn a_circle_and_a_square_apart_touching_or_overlapping_keep_their_answers() {
+    all_fixes();
+    let disc = |cx: f64| Region2 {
+        outer: circle_as_two_arcs(v(cx, 0.0), 10.0, 0.0, 180.0, 0.0),
+        holes: vec![],
+    };
+    let square = rectangle(v(30.0, -5.0), v(40.0, 5.0));
+    // (the circle's centre, regions of the intersection, regions of the union)
+    for (cx, shared, united) in [(0.0, 0, 2), (20.0, 0, 2), (30.0, 1, 1)] {
+        for (a, b) in [(disc(cx), square.clone()), (square.clone(), disc(cx))] {
+            for (op, count) in [(BooleanOp::Intersect, shared), (BooleanOp::Union, united)] {
+                let out = planar_regions_boolean(
+                    std::slice::from_ref(&a),
+                    std::slice::from_ref(&b),
+                    op,
+                    1e-7,
+                );
+                assert_eq!(out.as_ref().map(Vec::len), Ok(count), "centre {cx}, {op:?}");
+            }
         }
     }
 }
