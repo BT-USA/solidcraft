@@ -4,7 +4,7 @@ use super::geometry::{bounds_of, relative, Bounds};
 use crate::math::det;
 use crate::mesh_reduce::volume::Volume;
 use crate::Vec3;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Why a source boundary cannot be processed.
 #[derive(thiserror::Error, Debug, PartialEq, Eq)]
@@ -40,6 +40,23 @@ pub(crate) fn weld_mapped(
     triangles: &[[u32; 3]],
     tolerance: f64,
 ) -> Result<(IndexedFacets, Vec<u32>), Refusal> {
+    weld_holding(positions, triangles, tolerance, &HashSet::new())
+}
+
+/// The coordinates of a point as the weld holds them: 0 and -0 alike.
+pub(crate) fn held_bits(p: [f64; 3]) -> [u64; 3] {
+    p.map(|c| (c + 0.0).to_bits())
+}
+
+/// [`weld_mapped`], where a point with the coordinates `held` (see [`held_bits`]) is welded only
+/// to a corner with those very coordinates, so it is never drawn onto a point near it. Other
+/// points weld as before, and may join a held one.
+pub(crate) fn weld_holding(
+    positions: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    tolerance: f64,
+    held: &HashSet<[u64; 3]>,
+) -> Result<(IndexedFacets, Vec<u32>), Refusal> {
     let width = 2. * tolerance;
     if tolerance <= 0. || !width.is_finite() {
         return Err(Refusal::Invalid);
@@ -58,6 +75,7 @@ pub(crate) fn weld_mapped(
         let [x, y, z] = at.map(|x| x.floor() as i64);
         let [a, b, c] = at.map(|x| if x - x.floor() < 0.5 { -1 } else { 1 });
         let mut found = None;
+        let hold = held.contains(&held_bits(p));
         'near: for dx in [0, a] {
             for dy in [0, b] {
                 for dz in [0, c] {
@@ -68,7 +86,12 @@ pub(crate) fn weld_mapped(
                     };
                     for &id in cells.get(&[i, j, k]).into_iter().flatten() {
                         let q = kept.get(id as usize).ok_or(Refusal::Invalid)?;
-                        if Vec3::from(*q).distance_squared(p.into()) <= tolerance * tolerance {
+                        let near = if hold {
+                            held_bits(*q) == held_bits(p)
+                        } else {
+                            Vec3::from(*q).distance_squared(p.into()) <= tolerance * tolerance
+                        };
+                        if near {
                             found = Some(id);
                             break 'near;
                         }

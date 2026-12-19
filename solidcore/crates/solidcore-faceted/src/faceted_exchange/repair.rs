@@ -61,10 +61,10 @@
 //!
 //! Deviations: no upstream counterpart. No recursion.
 
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use super::difference;
-use super::mesh::{weld_mapped, Mesh, Refusal};
+use super::mesh::{held_bits, weld_holding, weld_mapped, Mesh, Refusal};
 use crate::math::{det, Vec3};
 use crate::mesh_reduce::volume::solid_angle_terms;
 
@@ -477,8 +477,16 @@ fn attempt(
 
     // 1. Corners a hair apart made one, and facets given twice put right; nothing else moves.
     stop()?;
-    let ((points, mut tris), became) =
+    let ((points, tris), became) =
         weld_mapped(positions, triangles, SAME_CORNER).map_err(|why| weld_refused(&why))?;
+    // Two walls of a waist narrower than the weld, each closed as given, that the weld makes one
+    // edge: no pair of their four facets is right, so the weld is made again with the tips of
+    // the two walls kept apart, and the mesh stays as given there.
+    let ((points, mut tris), became) =
+        match apart_tips(positions, triangles, &exact, &points, &tris, &became)? {
+            Some(again) => again,
+            None => ((points, tris), became),
+        };
     // A piece closed as given that the weld takes out whole (a needle shorter than
     // [`SAME_CORNER`]: the weld drops two of its facets and the other two are then the same
     // facet each way, both dropped) is held out and the rest repaired again.
@@ -632,6 +640,100 @@ fn attempt(
     };
     report.triangles_after = mesh.triangles.len();
     Ok(Attempt::Done(Repaired { mesh, report }, Box::new(given)))
+}
+
+/// The weld made again over `triangles` when it makes one edge of two given edges that each
+/// close two facets, the waist of a solid narrower than [`SAME_CORNER`]: the facets of the four
+/// ([`touches_itself`]) are those of two wedges that did not touch as given, and no pair of them
+/// is right. The corners of those given edges are held where they are, joining only an exact
+/// copy, so the mesh stays as given and its thin facets keep their area. `None` when there is no
+/// such edge or the weld made again is not better: a facet given with a held corner must keep
+/// three corners, no edge may be left open that the first weld left closed, and the crowded
+/// edges must be fewer.
+type Welded = ((Vec<V3>, Vec<Tri>), Vec<u32>);
+
+fn apart_tips(
+    positions: &[V3],
+    triangles: &[Tri],
+    exact: &[Tri],
+    points: &[V3],
+    tris: &[Tri],
+    became: &[u32],
+) -> Result<Option<Welded>, RepairError> {
+    let welded = |c: u32| became.get(c as usize).copied().unwrap_or(c);
+    // The facets that survive the weld, as welded and as given.
+    let (over, given): (Vec<Tri>, Vec<Tri>) = exact
+        .iter()
+        .map(|t| (t.map(welded), *t))
+        .filter(|([a, b, c], _)| a != b && b != c && c != a)
+        .unzip();
+    if over.len() != tris.len() {
+        return Ok(None);
+    }
+    let mut on: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+    for (i, t) in over.iter().enumerate() {
+        for (a, b) in sides(*t) {
+            on.entry(key(a, b)).or_default().push(i);
+        }
+    }
+    let mut held: HashSet<[u64; 3]> = HashSet::new();
+    for (edge, facets) in &on {
+        if facets.len() != 4 || !touches_itself(points, &over, *edge, facets) {
+            continue;
+        }
+        // The given edges the four facets run along: two, each with two facets, one each way.
+        let mut along: BTreeMap<(u32, u32), (u32, u32)> = BTreeMap::new();
+        for f in facets {
+            let Some(t) = given.get(*f) else {
+                return Ok(None);
+            };
+            for (a, b) in sides(*t) {
+                if key(welded(a), welded(b)) == *edge {
+                    let way = along.entry(key(a, b)).or_default();
+                    if welded(a) == edge.0 {
+                        way.0 += 1;
+                    } else {
+                        way.1 += 1;
+                    }
+                }
+            }
+        }
+        if along.len() == 2 && along.values().all(|way| *way == (1, 1)) {
+            for (a, b) in along.keys() {
+                for c in [a, b] {
+                    if let Some(p) = positions.get(*c as usize) {
+                        held.insert(held_bits(*p));
+                    }
+                }
+            }
+        }
+    }
+    if held.is_empty() {
+        return Ok(None);
+    }
+    let ((points2, tris2), became2) =
+        weld_holding(positions, triangles, SAME_CORNER, &held).map_err(|why| weld_refused(&why))?;
+    let to = |c: u32| became2.get(c as usize).copied().unwrap_or(c);
+    let kept = exact.iter().all(|t| {
+        let touches = t.iter().any(|c| {
+            positions
+                .get(*c as usize)
+                .is_some_and(|p| held.contains(&held_bits(*p)))
+        });
+        let [a, b, c] = *t;
+        let flat = a == b || b == c || c == a;
+        let [x, y, z] = t.map(to);
+        !touches || flat || (x != y && y != z && z != x)
+    });
+    let (before, after) = (edge_uses(tris), edge_uses(&tris2));
+    let count =
+        |uses: &HashMap<(u32, u32), u32>, n: u32| uses.values().filter(|u| **u == n).count();
+    let crowded = |uses: &HashMap<(u32, u32), u32>| uses.values().filter(|u| **u > 2).count();
+    if kept && count(&after, 1) <= count(&before, 1) && crowded(&after) < crowded(&before) {
+        Ok(Some(((points2, tris2), became2)))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Where the surface may touch itself and be kept so, as edges over the welded corners: an edge
@@ -2103,7 +2205,7 @@ fn shells_sharing_edges(
         }
     }
 
-    let mut facets = std::collections::HashSet::new();
+    let mut facets = HashSet::new();
     let mut pairs = HashMap::new();
     facets
         .try_reserve(exact.len())

@@ -5438,6 +5438,50 @@ fn an_edge_the_weld_makes_is_not_kept_as_one_the_surface_touches_itself_along() 
     assert!((volume(&r.mesh.positions, &r.mesh.triangles) - 12.0).abs() < 1e-9);
 }
 
+/// A waist the weld would close keeps the mesh as given: the two tips stay two corners, so the
+/// mesh comes back closed with every facet and the volume it was given.
+#[test]
+fn a_waist_the_weld_would_close_keeps_the_volume_it_was_given() {
+    // Height 1 over the 4 x 4 outline less its two notches and the waist's own width.
+    for (gap, volume_given) in [(0.0005, 12.0005), (0.0009, 12.0009), (0.002, 12.002)] {
+        let (points, triangles) = waisted(gap);
+        let r = repair(&points, &triangles, NEVER).unwrap();
+        assert!(r.report.closed(), "{gap}: {:?}", r.report);
+        assert_eq!(r.mesh.triangles.len(), triangles.len(), "{gap}");
+        assert_eq!(r.report.facets_unhooked, 0, "{gap}: {:?}", r.report);
+        assert_eq!(r.report.holes_filled, 0, "{gap}: {:?}", r.report);
+        let got = volume(&r.mesh.positions, &r.mesh.triangles);
+        assert!((got - volume_given).abs() < 1e-12, "{gap}: {got}");
+    }
+    // A point no facet names, within the weld's reach of both tips and first in the list, must
+    // not take both of them.
+    let (points, triangles) = waisted(0.0005);
+    let mut unused = vec![[1.99975, 2.0, 0.0]];
+    unused.extend(points);
+    let triangles: Vec<Tri> = triangles.iter().map(|t| t.map(|c| c + 1)).collect();
+    let r = repair(&unused, &triangles, NEVER).unwrap();
+    assert!(r.report.closed(), "{:?}", r.report);
+    assert_eq!(r.mesh.triangles.len(), triangles.len());
+    assert!((volume(&r.mesh.positions, &r.mesh.triangles) - 12.0005).abs() < 1e-12);
+    // A facet of the waist moved onto a point that welds to the other tip: every facet keeps
+    // three corners, but the weld made again would leave four edges open that the first weld
+    // closed, so the first weld stands (with a point no facet names first, or without it).
+    let (mut points, mut triangles) = waisted(0.0005);
+    points.push([2.0001, 2.0, 1.0]);
+    for t in triangles.iter_mut().filter(|t| **t == [7, 18, 17]) {
+        *t = [7, 20, 17];
+    }
+    let mut unused = vec![[1.99975, 2.0, 0.0]];
+    unused.extend(points.iter().copied());
+    let shifted: Vec<Tri> = triangles.iter().map(|t| t.map(|c| c + 1)).collect();
+    for (points, triangles) in [(&points, &triangles), (&unused, &shifted)] {
+        let r = repair(points, triangles, NEVER).unwrap();
+        assert!(r.report.closed(), "{:?}", r.report);
+        assert_eq!(r.report.facets_unhooked, 2, "{:?}", r.report);
+        assert_eq!(r.mesh.triangles.len(), 32, "{:?}", r.report);
+    }
+}
+
 #[test]
 fn open_flaps_on_a_good_edge_still_go() {
     for flaps in [1, 2] {
