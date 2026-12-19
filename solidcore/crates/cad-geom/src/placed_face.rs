@@ -1,7 +1,7 @@
 //! Planar faces placed in space ([`PlacedFace`]): where one lies against another, and the plane
 //! that cuts one along a straight edge.
 
-use cad_values::{Loop2, Plane, Region2, Vec2, Vec3};
+use cad_values::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 
 use crate::aabb2::Aabb2;
 use crate::det::DetMath;
@@ -51,14 +51,19 @@ pub fn wall_faces(
 const FACING_TOL: f64 = 1e-6;
 
 /// `b`'s region in `a`'s coordinates, where the two faces are back to back and the boxes round
-/// them meet. `None` for faces that cannot lie on each other. Whether their planes meet over the
+/// them meet, and both regions without the holes the other's box does not reach: those take
+/// nothing from the shared area. `None` for faces that cannot lie on each other. Whether their planes meet over the
 /// area they share is [`planes_within`]'s.
 #[must_use]
 #[allow(
     clippy::float_arithmetic,
     reason = "a rigid map between two planes' coordinates"
 )]
-pub fn back_to_back(a: &PlacedFace<'_>, b: &PlacedFace<'_>, tol: f64) -> Option<Region2> {
+pub fn back_to_back(
+    a: &PlacedFace<'_>,
+    b: &PlacedFace<'_>,
+    tol: f64,
+) -> Option<(Region2, Region2)> {
     if (a.out + b.out).length() > FACING_TOL {
         return None;
     }
@@ -86,14 +91,22 @@ pub fn back_to_back(a: &PlacedFace<'_>, b: &PlacedFace<'_>, tol: f64) -> Option<
         outer: placed(&b.region.outer),
         holes: b.region.holes.iter().map(placed).collect(),
     };
-    if bounds(a.region)
+    let near = bounds(&a.region.outer)
         .inflated(tol)
-        .intersection(&bounds(&moved))
-        .is_empty()
-    {
+        .intersection(&bounds(&moved.outer));
+    if near.is_empty() {
         return None;
     }
-    Some(moved)
+    let trimmed = |r: &Region2| Region2 {
+        outer: r.outer.clone(),
+        holes: r
+            .holes
+            .iter()
+            .filter(|h| !bounds(h).inflated(tol).intersection(&near).is_empty())
+            .cloned()
+            .collect(),
+    };
+    Some((trimmed(a.region), trimmed(&moved)))
 }
 
 /// Whether `b`'s plane is within `tol` of `a`'s everywhere over `region`, given in `a`'s
@@ -124,7 +137,7 @@ pub fn planes_within(a: &PlacedFace<'_>, b: &PlacedFace<'_>, region: &Region2, t
     };
     let turned = |p: Vec2| Vec2::new(p.x * up.x + p.y * up.y, p.y * up.x - p.x * up.y);
     let reach = region.outer.segs.iter().fold(Aabb2::EMPTY, |all, s| {
-        all.union(&s.mapped(turned, turn).bounds())
+        all.union(&hull(&s.mapped(turned, turn)))
     });
     [reach.min.x, reach.max.x]
         .iter()
@@ -153,10 +166,20 @@ pub fn seam_plane(edge: [Vec3; 3], normal: Vec3, near: f64) -> Option<Plane> {
     })
 }
 
-/// The box round a region's outer loop.
-fn bounds(r: &Region2) -> Aabb2 {
-    r.outer
-        .segs
+/// A box that holds the whole of `s`: a curve lies within its control points, where the box
+/// round its drawing chords can fall short of it.
+fn hull(s: &Seg2) -> Aabb2 {
+    match *s {
+        Seg2::Line { .. } | Seg2::Arc { .. } => s.bounds(),
+        Seg2::Cubic { p0, p1, p2, p3 } => [p0, p1, p2, p3].into_iter().collect(),
+        Seg2::Conic { a, apex, b, .. } => [a, apex, b].into_iter().collect(),
+        Seg2::Bezier { n, p } => p.into_iter().take(usize::from(n) + 1).collect(),
+    }
+}
+
+/// The box round a loop.
+fn bounds(l: &Loop2) -> Aabb2 {
+    l.segs
         .iter()
-        .fold(Aabb2::EMPTY, |all, s| all.union(&s.bounds()))
+        .fold(Aabb2::EMPTY, |all, s| all.union(&hull(s)))
 }

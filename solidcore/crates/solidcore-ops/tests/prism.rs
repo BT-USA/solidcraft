@@ -13,6 +13,7 @@
 mod common;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_3, FRAC_PI_4, PI, TAU};
 
+use cad_geom::profile::Loop2Geom;
 use cad_geom::vec_geom::Vec3Geom;
 use solidcore::math::det;
 use solidcore_ops::prism::bridge_walls;
@@ -4014,4 +4015,73 @@ fn placed_faces_lap_is_the_same_in_either_order() {
     };
     assert_eq!(placed_faces_lap(&wall, &tab, 1.5e-5), Some(true));
     assert_eq!(placed_faces_lap(&tab, &wall, 1.5e-5), Some(true));
+}
+
+/// Two walls on one plane, as [`placed_faces_lap`] takes them: back to back in the XY frame,
+/// `b`'s height `lift + slope * x` over `a`.
+fn lapped_flat(a: &Region2, b: &Region2, slope: f64, lift: f64) -> Option<bool> {
+    let x = Vec3::new(1.0, 0.0, slope).normalized().unwrap();
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let a = PlacedFace {
+        origin: Vec3::new(0.0, 0.0, 0.0),
+        u: Vec3::new(1.0, 0.0, 0.0),
+        v: y,
+        out: Vec3::new(0.0, 0.0, 1.0),
+        region: a,
+    };
+    let b = PlacedFace {
+        origin: Vec3::new(0.0, 0.0, lift),
+        u: x,
+        v: y,
+        out: y.cross(x).normalized().unwrap(),
+        region: b,
+    };
+    placed_faces_lap(&a, &b, 1.5e-5)
+}
+
+/// Holes far from where two walls meet do not leave the lap undecided, however many.
+#[test]
+fn placed_faces_lap_is_decided_under_many_holes_elsewhere() {
+    let mut wall = rectangle(v(0.0, 0.0), v(400.0, 400.0));
+    for i in 0..64 {
+        for k in 0..64 {
+            let at = v(100.0 + 4.0 * f64::from(i), 100.0 + 4.0 * f64::from(k));
+            let hole = rectangle(at, at + v(2.0, 2.0)).outer;
+            wall.holes.push(hole.reversed());
+        }
+    }
+    let tab = rectangle(v(0.0, 0.0), v(10.0, 10.0));
+    assert_eq!(lapped_flat(&wall, &tab, 0.0, 0.0), Some(true));
+}
+
+/// Planes that part across the area two walls share are not one plane, though one piece of it
+/// is within the tolerance.
+#[test]
+fn placed_faces_lap_wants_every_piece_of_the_shared_area_within_tolerance() {
+    let mut wall = rectangle(v(0.0, 0.0), v(100.0, 40.0));
+    let window = rectangle(v(10.0, 10.0), v(90.0, 30.0)).outer;
+    wall.holes.push(window.reversed());
+    let tab = rectangle(v(0.0, 15.0), v(100.0, 25.0));
+    assert_eq!(lapped_flat(&wall, &tab, 0.0, 0.0), Some(true));
+    assert_eq!(lapped_flat(&wall, &tab, 5e-7, 0.0), Some(false));
+}
+
+/// A curved edge reaching past a flush tab's edge by less than its drawing chords miss it by
+/// still shares area with the tab.
+#[test]
+fn placed_faces_lap_sees_a_curve_past_its_chords() {
+    let mut wall = rectangle(v(0.0, 0.0), v(29.9945, 3.0));
+    for seg in &mut wall.outer.segs {
+        let upright = matches!(seg, Seg2::Line { a, b } if a.x == 29.9945 && b.x == 29.9945);
+        if upright {
+            *seg = Seg2::Cubic {
+                p0: v(29.9945, 0.0),
+                p1: v(30.0025, 1.0),
+                p2: v(30.0025, 2.0),
+                p3: v(29.9945, 3.0),
+            };
+        }
+    }
+    let tab = rectangle(v(30.0, 0.0), v(40.0, 3.0));
+    assert_eq!(lapped_flat(&wall, &tab, 0.0, 0.0), Some(true));
 }

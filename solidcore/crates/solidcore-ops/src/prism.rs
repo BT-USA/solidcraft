@@ -1506,23 +1506,17 @@ pub fn regions_overlap(a: &Region2, b: &Region2, eps: f64) -> Option<bool> {
 pub use cad_geom::placed_face::PlacedFace;
 
 /// Whether `a` and `b` lie back to back on one plane within `tol` and share area: the faces of
-/// two walls that lie on each other. The planes are within `tol` of each other over an area the
-/// two share ([`planes_within`]), whichever face comes first. `None` where the shared area is
+/// two walls that lie on each other. The planes are within `tol` of each other over all the area
+/// the two share ([`planes_within`]), whichever face comes first. `None` where the shared area is
 /// not decided.
 #[must_use]
 pub fn placed_faces_lap(a: &PlacedFace<'_>, b: &PlacedFace<'_>, tol: f64) -> Option<bool> {
-    let Some(moved) = back_to_back(a, b, tol) else {
+    let Some((near_a, moved)) = back_to_back(a, b, tol) else {
         return Some(false);
     };
-    if !regions_overlap(a.region, &moved, tol)? {
+    if !regions_overlap(&near_a, &moved, tol)? {
         return Some(false);
     }
-    let shared = planar_regions_boolean(
-        std::slice::from_ref(a.region),
-        &[moved],
-        BooleanOp::Intersect,
-        tol,
-    )
-    .ok()?;
-    Some(shared.iter().any(|r| planes_within(a, b, r, tol)))
+    let shared = planar_regions_boolean(&[near_a], &[moved], BooleanOp::Intersect, tol).ok()?;
+    Some(!shared.is_empty() && shared.iter().all(|r| planes_within(a, b, r, tol)))
 }
