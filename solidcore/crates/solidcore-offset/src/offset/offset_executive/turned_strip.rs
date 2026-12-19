@@ -20,6 +20,7 @@ use std::collections::BTreeSet;
 use super::p1::OffsetExecutive;
 use super::p2::OffsetNotifications;
 use super::step_gaps::{edgeuse_vertex, null, point_at, set_edge_curve};
+use crate::curve::curve::p8::curves_stay_within;
 use crate::curve::curve::{Curve, CurveKind};
 use crate::error::Result;
 use crate::geom::axis2_placement::Axis2Placement;
@@ -34,10 +35,6 @@ use crate::topology::edge::{self, NotificationStores, NotifyState};
 use crate::topology::edgeuse::p1 as eu;
 use crate::topology::face::{p2 as face2, p4 as face4};
 use crate::topology::{loopuse, Brep, EdgeId, EdgeuseId, FaceId, VertexId};
-
-/// A strip is turned when its two long edges run back over the source edge by at least this
-/// (its offset width is gone).
-const STRIP_WIDTH: f64 = 1.0e-7;
 
 /// The tolerance of the repair is the larger of the offset's approximation tolerance and the
 /// tolerances of the edges involved (the kernel's own: two points are one point, a point is on
@@ -84,24 +81,84 @@ impl TurnedHole {
         self.centre + self.axis * self.height(p)
     }
 
-    /// Whether the curve is an arc of the hole's circle: every sample lies at the circle's
-    /// radius from its axis and at one height along it.
-    pub(super) fn on_circle(&self, curve: &BSplineCurve) -> Result<bool> {
-        const SAMPLES: usize = 8;
+    /// Whether the curve is an arc of the hole's circle to the tolerance: it stays within `tol`
+    /// of the arc of that circle between its own ends, over its whole length, as the kernel
+    /// certifies it from the two curves' own control points ([`curves_stay_within`]), not from
+    /// samples (an inscribed polygon passes every sample at its corners). A closed curve, one
+    /// whose ends are off the circle, and any curve the kernel cannot certify are not.
+    pub(super) fn on_circle(&self, kernel: &Kernel, curve: &BSplineCurve) -> Result<bool> {
         let ivl = curve.natural_interval();
-        let mut height: Option<f64> = None;
-        for k in 0..=SAMPLES {
-            let at = curve.evaluate_point(ivl.evaluate(k as f64 / SAMPLES as f64))?;
-            if (self.radial(at) - self.radius).abs() > self.tol {
-                return Ok(false);
-            }
-            let h = self.height(at);
-            if height.is_some_and(|first| (h - first).abs() > self.tol) {
-                return Ok(false);
-            }
-            height.get_or_insert(h);
+        let (start, end) = (
+            curve.evaluate_point(ivl.min())?,
+            curve.evaluate_point(ivl.max())?,
+        );
+        if start.distance(end) <= self.tol
+            || (self.radial(start) - self.radius).abs() > self.tol
+            || (self.radial(end) - self.radius).abs() > self.tol
+            || (self.height(start) - self.height(end)).abs() > self.tol
+        {
+            return Ok(false);
         }
-        Ok(true)
+        let Ok(reference) = self.arc_like(curve, start, end) else {
+            return Ok(false);
+        };
+        let ref_ivl = reference.natural_interval();
+        curves_stay_within(
+            kernel,
+            &Curve::from(curve.clone()),
+            &Curve::from(reference),
+            [ivl.min(), ref_ivl.min()],
+            [ivl.max(), ref_ivl.max()],
+            self.tol,
+        )
+    }
+
+    /// The arc of the hole's circle from `p` to `q` that runs the same way round as `old`.
+    pub(super) fn arc_like(
+        &self,
+        old: &BSplineCurve,
+        p: Point3,
+        q: Point3,
+    ) -> Result<BSplineCurve> {
+        let ivl = old.natural_interval();
+        let (os, om, oe) = (
+            old.evaluate_point(ivl.min())?,
+            old.evaluate_point(ivl.evaluate(0.5))?,
+            old.evaluate_point(ivl.max())?,
+        );
+        let across = |c: Point3, x: Point3| -> Result<Vec3> {
+            let d = x - c;
+            (d - self.axis * d.dot(self.axis)).unitize()
+        };
+        let c = self.centre_at(p);
+        let ex = across(c, os)?;
+        let ey = self.axis.cross(ex);
+        let tau = std::f64::consts::TAU;
+        let angle = |x: Point3| {
+            let d = x - c;
+            crate::math::det::atan2(d.dot(ey), d.dot(ex)).rem_euclid(tau)
+        };
+        let ccw = angle(om) < angle(oe);
+        let (ap, aq) = (angle(p), angle(q));
+        let sweep = if ccw {
+            (aq - ap).rem_euclid(tau)
+        } else {
+            (ap - aq).rem_euclid(tau)
+        };
+        let fx = across(c, p)?;
+        let fy = if ccw {
+            self.axis.cross(fx)
+        } else {
+            self.axis.cross(fx) * -1.0
+        };
+        BSplineCurve::create_circle_segment(
+            3,
+            &Axis2Placement::new(c, fx, fy),
+            (p - c).length(),
+            0.0,
+            sweep.to_degrees(),
+            NurbCircleParam::Quadratic,
+        )
     }
 }
 
@@ -198,6 +255,10 @@ impl OffsetExecutive {
         b: &mut Brep,
     ) -> Result<()> {
         self.turned_sources.clear();
+        // two points closer than the tolerance are one point: an offset edge that runs forward
+        // along its source edge by no more than that has no width left, as one that runs back
+        let tol = TOLERANCE_FACTOR * self.approximation_tol_3d();
+        let parallel = self.tangency_tol_degrees().to_radians();
         for f in bp1::faces(b, None)? {
             let src = match self.faceuse_to_faces.firsts(f).as_slice() {
                 [fu] => eu::faceuse_face(original, *fu)?,
@@ -213,7 +274,7 @@ impl OffsetExecutive {
             if n != 4 {
                 continue;
             }
-            let Some(corners) = Self::straight_corners(kernel, b, &uses)? else {
+            let Some(corners) = Self::straight_corners(kernel, b, &uses, tol, parallel)? else {
                 continue;
             };
             let mut reversed_at: Vec<usize> = Vec::new();
@@ -236,7 +297,8 @@ impl OffsetExecutive {
                     vertex_point(original, edgeuse_vertex(original, *so)?)?,
                     vertex_point(original, edgeuse_vertex(original, sm)?)?,
                 );
-                let (Some(&p0), Some(&p1)) = (corners.get((i + n - 1) % n), corners.get(i)) else {
+                let (Some(&p0), Some(&p1)) = (corners.get(wrapped(i + n - 1, n)), corners.get(i))
+                else {
                     continue;
                 };
                 let (d, e) = (q1 - q0, (p1 - p0) * flip);
@@ -244,7 +306,11 @@ impl OffsetExecutive {
                 if len <= 0.0 {
                     continue;
                 }
-                if d.dot(e) / len < STRIP_WIDTH {
+                let edge_tol = match eu::edge(b, u)? {
+                    Some(edge) => b.edge(edge)?.tolerance,
+                    None => 0.0,
+                };
+                if d.dot(e) / len < max2(tol, TOLERANCE_FACTOR * edge_tol) {
                     reversed_at.push(i);
                 }
             }
@@ -259,11 +325,14 @@ impl OffsetExecutive {
     }
 
     /// The corners of a face of straight edges: each corner is where an edge's line meets the
-    /// next one's. `None` where an edge is not a constant-speed line or two lines are parallel.
+    /// next one's. `None` where an edge is not straight (to `tol`, see [`is_straight_curve`]) or
+    /// two lines meet at less than `parallel` radians (the offset's tangency tolerance).
     fn straight_corners(
         kernel: &Kernel,
         b: &mut Brep,
         uses: &[EdgeuseId],
+        tol: f64,
+        parallel: f64,
     ) -> Result<Option<Vec<Point3>>> {
         let n = uses.len();
         let mut lines: Vec<(Point3, Vec3)> = Vec::new();
@@ -273,7 +342,7 @@ impl OffsetExecutive {
                 point_at(kernel, b, u, 0.5)?,
                 point_at(kernel, b, u, 0.7)?,
             );
-            // the edge's own curve must be a constant-speed line (seven samples), not three
+            // the edge's own curve must be straight along its whole length, not three
             // collinear samples of something curved
             let Some(e) = eu::edge(b, u)? else {
                 return Ok(None);
@@ -282,7 +351,7 @@ impl OffsetExecutive {
                 .as_ref()
                 .map(Curve::kind)
             {
-                Some(CurveKind::BSpline(c)) => c.is_line(7, 1e-9)?.is_some(),
+                Some(CurveKind::BSpline(c)) => is_straight_curve(c, tol)?,
                 _ => false,
             };
             if !straight {
@@ -292,13 +361,15 @@ impl OffsetExecutive {
         }
         let mut corners: Vec<Point3> = Vec::new();
         for i in 0..n {
-            let (Some(&(p0, d0)), Some(&(p1, d1))) = (lines.get(i), lines.get((i + 1) % n)) else {
+            let (Some(&(p0, d0)), Some(&(p1, d1))) = (lines.get(i), lines.get(wrapped(i + 1, n)))
+            else {
                 return Ok(None);
             };
             let w = p1 - p0;
             let (a, bb, c) = (d0.dot(d0), d0.dot(d1), d1.dot(d1));
             let det = a * c - bb * bb;
-            if det.abs() <= 1.0e-12 * a * c {
+            let sin = crate::math::det::sin(parallel);
+            if det.abs() <= sin * sin * a * c {
                 return Ok(None);
             }
             let s0 = (w.dot(d0) * c - w.dot(d1) * bb) / det;
@@ -448,17 +519,17 @@ impl OffsetExecutive {
 
     /// The circle (centre, unit axis, radius) of a cylinder face, read from the cylinder itself,
     /// and the repair's tolerance for it. `None` (refused) unless every edge of the face is a
-    /// section the hole's height range can be read from: its heights along the axis run
-    /// linearly between its two ends (a line, or a circle across the axis). A rim cut across
-    /// the cylinder at a slant, or a curved seam, is not one: the face reaches past its
-    /// vertices there.
+    /// section the hole's height range can be read from: a straight edge (a seam), or one at a
+    /// single height along the axis (a rim across it), each shown by the edge's own control
+    /// points (the curve lies in their hull), not by samples of it. A rim cut across the
+    /// cylinder at a slant, or a curved seam, is neither: the face reaches past its vertices
+    /// there.
     fn cylinder_circle(
         &self,
         kernel: &Kernel,
         b: &mut Brep,
         g: FaceId,
     ) -> Result<Option<(Point3, Vec3, f64, f64)>> {
-        const SAMPLES: usize = 8;
         let cylinder = match b.face(g)?.surface.as_ref().map(Surface::kind) {
             Some(SurfaceKind::Cone(c)) if c.apex(kernel)?.is_cylinder => Some((
                 c.rev.position.origin(),
@@ -475,30 +546,18 @@ impl OffsetExecutive {
             return Ok(None);
         }
         let mut tolerance = self.approximation_tol_3d();
-        let mut sections: Vec<EdgeuseId> = Vec::new();
-        for e in face4::edges(b, g, None, false, None)? {
+        let edges = face4::edges(b, g, None, false, None)?;
+        for &e in &edges {
             tolerance = max2(tolerance, b.edge(e)?.tolerance);
-            let u = edge::edgeuses(b, e, None, None)?
-                .first()
-                .copied()
-                .ok_or_else(|| null("edge without use"))?;
-            sections.push(u);
         }
         let tol = TOLERANCE_FACTOR * tolerance;
-        for u in sections {
-            let mut heights: Vec<f64> = Vec::new();
-            for k in 0..=SAMPLES {
-                let at = point_at(kernel, b, u, k as f64 / SAMPLES as f64)?;
-                heights.push((at - centre).dot(axis));
-            }
-            let (Some(&first), Some(&last)) = (heights.first(), heights.last()) else {
+        for e in edges {
+            let curve = edge::create_trimmed_nurbs_curve(kernel, b, e)?;
+            let Some(CurveKind::BSpline(c)) = curve.as_ref().map(Curve::kind) else {
                 return Ok(None);
             };
-            for (k, h) in heights.iter().enumerate() {
-                let line = first + (last - first) * (k as f64 / SAMPLES as f64);
-                if (h - line).abs() > tol {
-                    return Ok(None);
-                }
+            if !(is_straight_curve(c, tol)? || is_level_curve(c, centre, axis, tol)?) {
+                return Ok(None);
             }
         }
         Ok(Some((centre, axis, radius, tol)))
@@ -593,7 +652,7 @@ impl OffsetExecutive {
                         continue;
                     }
                     // each use starts at its own vertex and ends at the next use's
-                    let Some(&next) = uses.get((i + 1) % uses.len()) else {
+                    let Some(&next) = uses.get(wrapped(i + 1, uses.len())) else {
                         continue;
                     };
                     on_faces.push(EdgeOnFace {
@@ -650,9 +709,9 @@ impl OffsetExecutive {
                     .iter()
                     .map(|&u| eu::edge(b, u).map(|e| e.is_some_and(|e| open.contains(&e))))
                     .collect::<Result<_>>()?;
-                let flag = |k: usize| flags.get(k % n).copied().unwrap_or(false);
+                let flag = |k: usize| flags.get(wrapped(k, n)).copied().unwrap_or(false);
                 let edge_at = |k: usize| -> Result<Option<EdgeId>> {
-                    match uses.get(k % n) {
+                    match uses.get(wrapped(k, n)) {
                         Some(&u) => eu::edge(b, u),
                         None => Ok(None),
                     }
@@ -886,10 +945,10 @@ impl OffsetExecutive {
             };
             // a line stays a line, an arc of the hole's circle stays one; any other curve cannot
             // be redrawn from its new ends
-            let new = if old.is_line(7, hole.tol)?.is_some() {
+            let new = if is_straight_curve(&old, hole.tol)? {
                 BSplineCurve::create_line_segment(3, p, q)?
-            } else if hole.on_circle(&old)? {
-                Self::redrawn_arc(hole, &old, p, q)?
+            } else if hole.on_circle(kernel, &old)? {
+                hole.arc_like(&old, p, q)?
             } else {
                 return Err(null(
                     "a moved edge is neither straight nor an arc of the hole's circle",
@@ -900,71 +959,84 @@ impl OffsetExecutive {
         Ok(())
     }
 
-    /// Whether the edge is a constant-speed line (seven samples).
+    /// Whether the edge is one straight stretch to `tol` ([`is_straight_curve`]).
     fn is_straight(kernel: &Kernel, b: &mut Brep, e: EdgeId, tol: f64) -> Result<bool> {
         Ok(
             match edge::create_trimmed_nurbs_curve(kernel, b, e)?
                 .as_ref()
                 .map(Curve::kind)
             {
-                Some(CurveKind::BSpline(c)) => c.is_line(7, tol)?.is_some(),
+                Some(CurveKind::BSpline(c)) => is_straight_curve(c, tol)?,
                 _ => false,
             },
         )
     }
+}
 
-    /// The arc of the hole's circle from `p` to `q` that runs the same way round as `old`.
-    fn redrawn_arc(
-        hole: &TurnedHole,
-        old: &BSplineCurve,
-        p: Point3,
-        q: Point3,
-    ) -> Result<BSplineCurve> {
-        let ivl = old.natural_interval();
-        let (os, om, oe) = (
-            old.evaluate_point(ivl.min())?,
-            old.evaluate_point(ivl.evaluate(0.5))?,
-            old.evaluate_point(ivl.max())?,
-        );
-        let across = |c: Point3, x: Point3| -> Result<Vec3> {
-            let d = x - c;
-            (d - hole.axis * d.dot(hole.axis)).unitize()
-        };
-        let c = hole.centre_at(p);
-        let ex = across(c, os)?;
-        let ey = hole.axis.cross(ex);
-        let tau = std::f64::consts::TAU;
-        let angle = |x: Point3| {
-            let d = x - c;
-            crate::math::det::atan2(d.dot(ey), d.dot(ex)).rem_euclid(tau)
-        };
-        let ccw = angle(om) < angle(oe);
-        let (ap, aq) = (angle(p), angle(q));
-        let sweep = if ccw {
-            (aq - ap).rem_euclid(tau)
-        } else {
-            (ap - aq).rem_euclid(tau)
-        };
-        let fx = across(c, p)?;
-        let fy = if ccw {
-            hole.axis.cross(fx)
-        } else {
-            hole.axis.cross(fx) * -1.0
-        };
-        BSplineCurve::create_circle_segment(
-            3,
-            &Axis2Placement::new(c, fx, fy),
-            (p - c).length(),
-            0.0,
-            sweep.to_degrees(),
-            NurbCircleParam::Quadratic,
-        )
+/// `k` taken round a ring of `n` places (0 for an empty ring): no remainder that can panic.
+fn wrapped(k: usize, n: usize) -> usize {
+    k.checked_rem(n).unwrap_or(0)
+}
+
+/// The curve's control points as Euclidean points, when the curve lies in their hull: every
+/// weight is positive and finite (a B-spline curve is a convex combination of its control
+/// points then, on any part of its parameter range). `None` otherwise.
+fn hull_points(curve: &BSplineCurve) -> Result<Option<Vec<Point3>>> {
+    let (points, weights) = curve.control_polygon()?;
+    let sound = !points.is_empty()
+        && weights.iter().all(|w| w.is_finite() && *w > 0.0)
+        && points
+            .iter()
+            .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite());
+    Ok(sound.then_some(points))
+}
+
+/// Whether the curve is one straight stretch from its start to its end, to `tol`: it lies in the
+/// hull of its control points, so every control point within `tol` of the line through the ends,
+/// and none running back along it by more than `tol`, holds the whole curve within `tol` of the
+/// segment between the ends. This is shown for the whole curve, not for samples of it (a bend
+/// between two samples passes a sample test). A curve shorter than `tol` is not a line.
+fn is_straight_curve(curve: &BSplineCurve, tol: f64) -> Result<bool> {
+    let ivl = curve.natural_interval();
+    let start = curve.evaluate_point(ivl.min())?;
+    let chord = curve.evaluate_point(ivl.max())? - start;
+    let len = chord.length();
+    if !len.is_finite() || len <= tol {
+        return Ok(false);
     }
+    let dir = chord / len;
+    let Some(points) = hull_points(curve)? else {
+        return Ok(false);
+    };
+    let mut furthest = f64::NEG_INFINITY;
+    for p in points {
+        let d = p - start;
+        let along = d.dot(dir);
+        let off = (d - dir * along).length();
+        if off.is_nan() || off > tol || along < furthest - tol {
+            return Ok(false);
+        }
+        furthest = furthest.max(along);
+    }
+    Ok(true)
+}
+
+/// Whether the curve stays at one height along the axis through `centre`, to `tol`: the heights
+/// of all its control points lie within `tol` of each other (the curve is in their hull).
+fn is_level_curve(curve: &BSplineCurve, centre: Point3, axis: Vec3, tol: f64) -> Result<bool> {
+    let Some(points) = hull_points(curve)? else {
+        return Ok(false);
+    };
+    let heights: Vec<f64> = points.iter().map(|p| (*p - centre).dot(axis)).collect();
+    let low = heights.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    Ok(high - low <= tol)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nurbs::math::CPoint;
 
     /// The unit hole about the Z axis, between heights 0 and 2.
     fn unit_hole() -> TurnedHole {
@@ -992,13 +1064,28 @@ mod tests {
         .unwrap()
     }
 
+    /// A degree-one spline through the points, uniform knots.
+    fn polyline(points: &[Point3]) -> BSplineCurve {
+        let n = points.len() - 1;
+        let pw: Vec<CPoint> = points
+            .iter()
+            .map(|p| CPoint::from_point(Vec3::new(p.x, p.y, p.z)))
+            .collect();
+        let mut knots = vec![0.0];
+        knots.extend((0..=n).map(|k| k as f64));
+        knots.push(n as f64);
+        BSplineCurve::from_data(3, n, n + 2, 1, &pw, &knots).unwrap()
+    }
+
     /// An arc of the hole's own circle is one; so is one at another height of it.
     #[test]
     fn an_arc_of_the_holes_circle_is_on_it() {
-        let hole = unit_hole();
-        assert!(hole.on_circle(&arc(Point3::ZERO, 1.0, 90.0)).unwrap());
+        let (hole, kernel) = (unit_hole(), Kernel::default());
         assert!(hole
-            .on_circle(&arc(Point3::new(0.0, 0.0, 1.5), 1.0, 180.0))
+            .on_circle(&kernel, &arc(Point3::ZERO, 1.0, 90.0))
+            .unwrap());
+        assert!(hole
+            .on_circle(&kernel, &arc(Point3::new(0.0, 0.0, 1.5), 1.0, 180.0))
             .unwrap());
     }
 
@@ -1007,18 +1094,104 @@ mod tests {
     /// arc (nor slide a corner along its chord).
     #[test]
     fn an_arc_of_another_circle_is_not() {
-        let hole = unit_hole();
+        let (hole, kernel) = (unit_hole(), Kernel::default());
         let other = arc(Point3::new(1.0, 0.0, 0.0), 0.5, 180.0);
-        assert!(!hole.on_circle(&other).unwrap());
+        assert!(!hole.on_circle(&kernel, &other).unwrap());
         // a smaller circle about the axis, and a chord across the disc, are not either
-        assert!(!hole.on_circle(&arc(Point3::ZERO, 0.9, 90.0)).unwrap());
+        assert!(!hole
+            .on_circle(&kernel, &arc(Point3::ZERO, 0.9, 90.0))
+            .unwrap());
         let line = BSplineCurve::create_line_segment(
             3,
             Point3::new(1.0, 0.0, 0.0),
             Point3::new(0.0, 1.0, 0.0),
         )
         .unwrap();
-        assert!(!hole.on_circle(&line).unwrap());
+        assert!(!hole.on_circle(&kernel, &line).unwrap());
+    }
+
+    /// Eight chords through the quarter circle at multiples of pi/16 pass every sample at the
+    /// control points and lie 0.0048 inside the circle between them: not an arc of it.
+    #[test]
+    fn an_inscribed_polygon_is_not_an_arc() {
+        let (hole, kernel) = (unit_hole(), Kernel::default());
+        let corners: Vec<Point3> = (0..=8)
+            .map(|k| {
+                let a = f64::from(k) * std::f64::consts::PI / 16.0;
+                Point3::new(crate::math::det::cos(a), crate::math::det::sin(a), 0.0)
+            })
+            .collect();
+        assert!(!hole.on_circle(&kernel, &polyline(&corners)).unwrap());
+    }
+
+    /// A closed circle is not an arc with two ends, so it is left alone.
+    #[test]
+    fn a_whole_circle_is_not_redrawn_as_an_arc() {
+        let (hole, kernel) = (unit_hole(), Kernel::default());
+        assert!(!hole
+            .on_circle(&kernel, &arc(Point3::ZERO, 1.0, 360.0))
+            .unwrap());
+    }
+
+    /// A line is straight whatever its degree; a narrow bend between where a sample test looks
+    /// is not, and neither is an arc or a curve shorter than the tolerance.
+    #[test]
+    fn straightness_is_shown_for_the_whole_curve() {
+        let tol = 1.0e-5;
+        let line = BSplineCurve::create_line_segment(
+            3,
+            Point3::new(0.6, 0.0, 0.0),
+            Point3::new(1.4, 0.0, 0.0),
+        )
+        .unwrap();
+        assert!(is_straight_curve(&line, tol).unwrap());
+        let along = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let bent = polyline(&[
+            along(0.0, 0.0),
+            along(0.5, 0.0),
+            along(0.55, 0.1),
+            along(0.6, 0.0),
+            along(1.0, 0.0),
+        ]);
+        assert!(!is_straight_curve(&bent, tol).unwrap());
+        // a line that doubles back over itself is not one stretch from end to end
+        let back = polyline(&[
+            along(0.0, 0.0),
+            along(1.0, 0.0),
+            along(0.5, 0.0),
+            along(2.0, 0.0),
+        ]);
+        assert!(!is_straight_curve(&back, tol).unwrap());
+        assert!(!is_straight_curve(&arc(Point3::ZERO, 1.0, 90.0), tol).unwrap());
+        let short = polyline(&[along(0.0, 0.0), along(0.5e-5, 0.0)]);
+        assert!(!is_straight_curve(&short, tol).unwrap());
+    }
+
+    /// A rim across the axis is at one height; one cut at a slant (an ellipse) is not.
+    #[test]
+    fn a_slanted_rim_is_not_level() {
+        let (centre, axis, tol) = (Point3::ZERO, Vec3::new(0.0, 0.0, 1.0), 1.0e-5);
+        assert!(is_level_curve(
+            &arc(Point3::new(0.0, 0.0, 0.7), 1.0, 270.0),
+            centre,
+            axis,
+            tol
+        )
+        .unwrap());
+        let slanted = BSplineCurve::create_circle_segment(
+            3,
+            &Axis2Placement::new(
+                Point3::ZERO,
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.7, 0.7),
+            ),
+            1.0,
+            0.0,
+            180.0,
+            NurbCircleParam::Quadratic,
+        )
+        .unwrap();
+        assert!(!is_level_curve(&slanted, centre, axis, tol).unwrap());
     }
 
     /// The hole's height range admits the tolerance, not a cutoff of its own.
