@@ -1284,7 +1284,9 @@ fn a_pick_on_the_end_of_the_covering_flange_finds_that_flange_s_end() {
     run(&mut s, "sheet.corner_join", json!({"covering": covering.to_string(), "covered": covered.to_string(), "kind": "full_overlap"}));
     let state = s.model.state();
     let sheet = &state.surface_sheets[0];
-    let panel_at = |x: f64, y: f64, z: f64| sheet.free_edge_at(Vec3::new(x, y, z)).unwrap_or_else(|e| panic!("({x}, {y}): {e}")).map(|f| f.panel);
+    let panel_at = |x: f64, y: f64, z: f64| {
+        sheet.free_edge_by(Vec3::new(x, y, z), solidcraft_doc::PickRule::CoveringEnd).unwrap_or_else(|e| panic!("({x}, {y}): {e}")).map(|f| f.panel)
+    };
     // The left flange (panel 3) covers the front one (panel 1).
     for (x, y, z) in [(-0.3, 0.0, 12.0), (-1.0, 0.0, 12.0), (-1.0, -0.5, 12.0), (-1.0, 0.5, 12.0), (-0.2, 0.0, 6.0)] {
         assert_eq!(panel_at(x, y, z), Some(3), "a pick at ({x}, {y}, {z}) is on the covering flange's end");
@@ -1404,7 +1406,10 @@ fn mirror_picks_on_the_covering_flange_s_end_give_the_same() {
         )
         .map(|_| {
             // Saving and reopening replays the pick through its saved name: the same body.
-            let reopened = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap_or_else(|e| panic!("{e}")));
+            let saved = s.doc.to_json();
+            // A flange picked now says which rule found its edge.
+            assert!(saved.contains("\"pick_rule\": \"covering_end\""), "the new flange saves its pick rule");
+            let reopened = Session::new(solidcraft_doc::Document::from_json(&saved).unwrap_or_else(|e| panic!("{e}")));
             let (now, again) = (body_volume(&s, "Plate"), body_volume(&reopened, "Plate"));
             assert!((now - again).abs() < 1e-6 * now, "reopened: {now} vs {again}");
             now
@@ -1412,7 +1417,7 @@ fn mirror_picks_on_the_covering_flange_s_end_give_the_same() {
         .map_err(|e| e.to_string())
     };
     for offset in [-4.0, -1.0, 0.0, 0.01, 1.0] {
-        for off in [0.5, 1.0, 1.5] {
+        for off in [0.5, 1.0, 1.0000005, 1.5] {
             let (l, r) = (flange(false, off, offset), flange(true, off, offset));
             match (&l, &r) {
                 (Ok(a), Ok(b)) => assert!((a - b).abs() < 1e-6 * a, "picks {off} in from either end, offset {offset}: {a} vs {b}"),
@@ -1422,11 +1427,87 @@ fn mirror_picks_on_the_covering_flange_s_end_give_the_same() {
                 // Exactly halfway across the end: as near one face's edge as the other.
                 assert!(l.as_ref().err().is_some_and(|e| e.contains("pick nearer one face")), "halfway pick, offset {offset}: {l:?}");
             }
+            if off == 1.0000005 {
+                // Half a micron from halfway is a pick nearer one face, not a tie.
+                assert!(l.as_ref().err().is_none_or(|e| !e.contains("pick nearer one face")), "pick {off} in, offset {offset}: {l:?}");
+            }
             if off > 1.0 && offset > -1.5 {
                 assert!(l.as_ref().err().is_some_and(|e| e.contains("lap runs")), "pick {off} in, offset {offset}: {l:?}");
             }
         }
     }
+}
+
+/// Designs saved before the covering end became the pick's edge (#34762) reopen with the body they
+/// were built on, and stay so however often they are saved and opened: an old flange carries no
+/// `pick_rule`, which reads as the rule it was picked by.
+#[test]
+fn designs_saved_before_the_covering_end_pick_reopen_as_they_were() {
+    let saved: [(&str, &[u8], f64); 4] = [
+        ("left, offset 0", include_bytes!("../tests/fixtures/sheet-lap-end-halfway-pick/left-offset-0.sc"), 22333.25024889895),
+        ("left, offset -4", include_bytes!("../tests/fixtures/sheet-lap-end-halfway-pick/left-offset-minus-4.sc"), 22205.250248898912),
+        ("right, offset 0", include_bytes!("../tests/fixtures/sheet-lap-end-halfway-pick/right-offset-0.sc"), 22333.25024889895),
+        ("right, offset -4", include_bytes!("../tests/fixtures/sheet-lap-end-halfway-pick/right-offset-minus-4.sc"), 22205.250248898912),
+    ];
+    for (what, bytes, volume) in saved {
+        let text = std::str::from_utf8(bytes).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let open = |json: &str| Session::new(solidcraft_doc::Document::from_json(json).unwrap_or_else(|e| panic!("{what}: {e}")));
+        let first = open(text);
+        let got = body_volume(&first, "Plate");
+        assert!((got - volume).abs() < 1e-6 * volume, "{what}: opened to {got}, built as {volume}");
+        // Saved again, it is still the old rule (nothing new is written), and opens the same.
+        let again = first.doc.to_json();
+        assert!(!again.contains("pick_rule"), "{what}: an old flange gains a pick rule");
+        let second = body_volume(&open(&again), "Plate");
+        assert!((second - volume).abs() < 1e-6 * volume, "{what}: saved again, opened to {second}, built as {volume}");
+    }
+}
+
+/// A plate 100 x 60 x `t` at `x` thickened in the active component, its front flange covering the
+/// side one at its left corner (a lap that grows past the plate): the lapped corner of the tests
+/// of #34762, whose lap end is picked at (`x` + 1, 0, 12).
+fn lapped_plate_in_active_component(s: &mut Session, t: f64, x: f64) {
+    run(s, "solid.box", json!({"length": 100, "width": 60, "height": t, "corner": [x, 0, 0], "body_name": "Plate"}));
+    run(s, "sheet.convert", json!({"body": "Plate", "face": [x + 50.0, 30.0, t]}));
+    run(s, "sheet.flange", json!({"edges": [[x + 50.0, 0, t], [x + 50.0, 60, t]], "height": 20}));
+    run(s, "sheet.flange", json!({"edges": [[x, 30, t], [x + 100.0, 30, t]], "height": 20}));
+    let [covering, covered] = picked_corner(s, [Vec3::new(x, 30.0, 12.0), Vec3::new(x + 50.0, 0.0, 12.0)]).unwrap_or_else(|e| panic!("{e}"));
+    run(s, "sheet.corner_join", json!({"covering": covering.to_string(), "covered": covered.to_string(), "kind": "full_overlap"}));
+}
+
+/// A pick exactly halfway across a lap's end is refused only where the sheet it lands on is the one
+/// the pick is named from (#34762): a sheet of the parent component (outside the active one) never
+/// vetoes a pick in the child, and a child's lap never vetoes a batch whose picks are named from
+/// the owner's own sheet, however many of the picks there are.
+#[test]
+fn a_halfway_lap_end_pick_is_refused_only_for_the_sheet_that_names_it() {
+    let t = TEST.thickness;
+    let halfway = Vec3::new(1.0, 0.0, 12.0);
+    let named = |s: &Session, owner: &str, picks: &[Vec3]| {
+        let owner = s.doc.find_component(owner).unwrap_or_else(|| panic!("no component {owner}"));
+        solidcraft_doc::sheet::halfway_lap_end_pick(&s.doc, &s.model.state(), &None, owner, picks)
+    };
+    // The lapped plate is the parent's; the active child picks the same coordinates.
+    let mut s = Session::default();
+    rule(&mut s, "Test", t, TEST.k_factor, TEST.bend_radius, TEST.gap);
+    run(&mut s, "component.create", json!({"name": "Parent", "activate": true}));
+    lapped_plate_in_active_component(&mut s, t, 0.0);
+    assert!(named(&s, "Parent", &[halfway]).is_some(), "the parent's own pick is the halfway one");
+    run(&mut s, "component.create", json!({"name": "Child", "parent": "Parent", "activate": true}));
+    assert_eq!(named(&s, "Child", &[halfway]), None, "the parent's sheet is not the child's");
+    // The lapped plate is the child's; the owner's own plate names the other pick.
+    let mut s = Session::default();
+    rule(&mut s, "Test", t, TEST.k_factor, TEST.bend_radius, TEST.gap);
+    run(&mut s, "component.create", json!({"name": "Outer", "activate": true}));
+    run(&mut s, "component.create", json!({"name": "Inner", "parent": "Outer", "activate": true}));
+    lapped_plate_in_active_component(&mut s, t, 0.0);
+    run(&mut s, "component.activate", json!({"component": "Outer"}));
+    run(&mut s, "solid.box", json!({"length": 100, "width": 60, "height": t, "corner": [300, 0, 0], "body_name": "Plain"}));
+    run(&mut s, "sheet.convert", json!({"body": "Plain", "face": [350, 30, t]}));
+    let own_edge = Vec3::new(350.0, 0.0, t);
+    assert!(named(&s, "Outer", &[halfway]).is_some(), "alone, the child's lap is the pick's sheet");
+    assert_eq!(named(&s, "Outer", &[own_edge, halfway]), None, "one scope for the batch: the owner's own sheet names it");
+    assert_eq!(named(&s, "Outer", &[halfway, own_edge]), None, "in either order");
 }
 
 /// The refusal on the end of the covering flange follows the side the bend turns to, not the face

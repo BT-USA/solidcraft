@@ -2776,6 +2776,8 @@ pub fn for_feature(app: &SolveApp, kind: &FeatureKind) -> Option<(Kind, Vec<SelI
             end_extension,
             k_factor,
             bend_allowance,
+            // The rule the picks were read by stays with the feature through an edit.
+            pick_rule: _,
         } => {
             if let Some(b) = body {
                 extra.insert("body".into(), json!(b));

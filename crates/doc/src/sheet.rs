@@ -972,37 +972,96 @@ pub fn split_sheet_face_name(name: &str) -> Option<(&str, &str)> {
 /// from surfaces (#6748), the model's name for the edge of its body at a free edge of the sheet
 /// (`<face A>|<face B>`, #7990), as every feature's edges are named.
 pub fn sheet_edge_names(st: &crate::ModelState, pts: &[Vec3]) -> Vec<String> {
-    sheet_edge_names_in(st, pts, |_| true)
+    sheet_edge_names_in(st, pts, crate::PickRule::Legacy, |_| true)
+}
+
+/// The sheets a batch of picks is named from (#25467).
+enum NamingScope<'a> {
+    /// The sheets of this body.
+    Body(&'a crate::BodyName),
+    /// The sheets owned by the component itself.
+    Owner(u64),
+    /// Sheets owned by the component or any subcomponent within it.
+    Within(u64),
+}
+
+impl NamingScope<'_> {
+    fn holds(&self, doc: &crate::Document, st: &crate::ModelState, s: &crate::SurfaceSheet) -> bool {
+        match self {
+            NamingScope::Body(name) => &s.body == *name,
+            NamingScope::Owner(o) => st.body(&s.body).is_some_and(|b| doc.model_body_component(b) == *o),
+            NamingScope::Within(o) => st.body(&s.body).is_some_and(|b| doc.component_within(doc.model_body_component(b), *o)),
+        }
+    }
 }
 
 /// Persistent names of free sheet edges at `pts`, restricted to `body` when named, else preferring
 /// sheets owned by `owner` before any subcomponent within `owner` (#25467). Sheets outside `owner`
 /// (hidden or inactive sibling/parent components) never match.
-pub fn sheet_edge_names_for(doc: &crate::Document, st: &crate::ModelState, body: &Option<crate::BodyName>, owner: u64, pts: &[Vec3]) -> Vec<String> {
+pub fn sheet_edge_names_for(
+    doc: &crate::Document,
+    st: &crate::ModelState,
+    body: &Option<crate::BodyName>,
+    owner: u64,
+    pts: &[Vec3],
+    rule: crate::PickRule,
+) -> Vec<String> {
+    let scope = naming_scope(doc, st, body, owner, pts, rule);
+    sheet_edge_names_in(st, pts, rule, |s| scope.holds(doc, st, s))
+}
+
+/// The scope [`sheet_edge_names_for`] names `pts` from: the named body; else the owner's own sheets
+/// if they name any of the picks; else everything within the owner. One decision for the batch.
+fn naming_scope<'a>(
+    doc: &crate::Document,
+    st: &crate::ModelState,
+    body: &'a Option<crate::BodyName>,
+    owner: u64,
+    pts: &[Vec3],
+    rule: crate::PickRule,
+) -> NamingScope<'a> {
     if let Some(name) = body {
-        return sheet_edge_names_in(st, pts, |s| &s.body == name);
+        return NamingScope::Body(name);
     }
-    let exact = sheet_edge_names_in(st, pts, |s| st.body(&s.body).is_some_and(|b| doc.model_body_component(b) == owner));
-    if exact.iter().any(|n| !n.is_empty()) {
-        return exact;
+    let own = NamingScope::Owner(owner);
+    if sheet_edge_names_in(st, pts, rule, |s| own.holds(doc, st, s)).iter().any(|n| !n.is_empty()) {
+        return own;
     }
-    sheet_edge_names_in(st, pts, |s| st.body(&s.body).is_some_and(|b| doc.component_within(doc.model_body_component(b), owner)))
+    NamingScope::Within(owner)
 }
 
 /// The first of `pts` that picks a lapped corner's lap end exactly halfway through the sheet's
 /// thickness, with how far that lap runs past its panel (see `SurfaceSheet::halfway_on_lap_end`).
-pub fn halfway_lap_end_pick(st: &crate::ModelState, pts: &[Vec3]) -> Option<f64> {
-    pts.iter().find_map(|p| st.surface_sheets.iter().filter(|s| !s.unfolded).find_map(|s| s.halfway_on_lap_end(*p).ok().flatten()))
+/// Only the sheet [`sheet_edge_names_for`] names each pick from is asked (the batch's one scope,
+/// then the first sheet in it that names the pick), so another sheet's lap (a child's, or an
+/// unrelated body's) never refuses a pick on a valid edge.
+pub fn halfway_lap_end_pick(doc: &crate::Document, st: &crate::ModelState, body: &Option<crate::BodyName>, owner: u64, pts: &[Vec3]) -> Option<f64> {
+    let rule = crate::PickRule::CoveringEnd;
+    let scope = naming_scope(doc, st, body, owner, pts, rule);
+    pts.iter().find_map(|p| {
+        let names_it = |s: &&crate::SurfaceSheet| !s.unfolded && scope.holds(doc, st, s) && sheet_names_pick(st, s, *p, rule);
+        st.surface_sheets.iter().find(names_it)?.halfway_on_lap_end(*p).ok().flatten()
+    })
 }
 
-fn sheet_edge_names_in(st: &crate::ModelState, pts: &[Vec3], allowed: impl Fn(&crate::SurfaceSheet) -> bool) -> Vec<String> {
+/// Whether sheet `s` has a free edge at `p` and the model a name for its body's edge there.
+fn sheet_names_pick(st: &crate::ModelState, s: &crate::SurfaceSheet, p: Vec3, rule: crate::PickRule) -> bool {
+    let named = || {
+        s.free_edge_by(p, rule).ok().flatten()?;
+        let b = st.body(&s.body)?;
+        crate::naming::edge_names_at(b, std::slice::from_ref(&p)).into_iter().next().filter(|n| !n.is_empty())
+    };
+    named().is_some()
+}
+
+fn sheet_edge_names_in(st: &crate::ModelState, pts: &[Vec3], rule: crate::PickRule, allowed: impl Fn(&crate::SurfaceSheet) -> bool) -> Vec<String> {
     pts.iter()
         .map(|p| {
             st.surface_sheets
                 .iter()
                 .filter(|s| !s.unfolded && allowed(s))
                 .find_map(|s| {
-                    s.free_edge_at(*p).ok().flatten()?;
+                    s.free_edge_by(*p, rule).ok().flatten()?;
                     let b = st.body(&s.body)?;
                     crate::naming::edge_names_at(b, std::slice::from_ref(p)).into_iter().next().filter(|n| !n.is_empty())
                 })

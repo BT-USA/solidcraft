@@ -1471,6 +1471,10 @@ pub(super) fn add_feature_in(s: &mut Session, p: &Value, kind: FeatureKind, worl
     let mut kind = kind;
     reverse_construction(p, &mut kind)?;
     // The bodies before the feature, to say which ones it changed or removed.
+    // A flange picked now finds its edge by the covering end (#34762), and saves that.
+    if let FeatureKind::SheetFlange { pick_rule, profile: None, .. } = &mut kind {
+        *pick_rule = solidcraft_doc::PickRule::CoveringEnd;
+    }
     let before = s.model.state();
     // Commands speak world coordinates; the feature is authored in the active component.
     if world {
@@ -1496,7 +1500,9 @@ pub(super) fn add_feature_in(s: &mut Session, p: &Value, kind: FeatureKind, worl
         // Sheet metal edges are named by the sheet model.
         FeatureKind::SheetFlange { edges, body, .. } => {
             let points: Vec<_> = edges.iter().map(|e| e.point).collect();
-            if let Some(lap) = solidcraft_doc::sheet::halfway_lap_end_pick(&s.model.state(), &solidcraft_doc::plain(&points)) {
+            if let Some(lap) =
+                solidcraft_doc::sheet::halfway_lap_end_pick(&s.doc, &s.model.state(), body, s.active_component, &solidcraft_doc::plain(&points))
+            {
                 return Err(bad(
                     "sheet.flange",
                     format!(
@@ -1506,12 +1512,26 @@ pub(super) fn add_feature_in(s: &mut Session, p: &Value, kind: FeatureKind, worl
             }
             (
                 Vec::new(),
-                solidcraft_doc::sheet::sheet_edge_names_for(&s.doc, &s.model.state(), body, s.active_component, &solidcraft_doc::plain(&points)),
+                solidcraft_doc::sheet::sheet_edge_names_for(
+                    &s.doc,
+                    &s.model.state(),
+                    body,
+                    s.active_component,
+                    &solidcraft_doc::plain(&points),
+                    solidcraft_doc::PickRule::CoveringEnd,
+                ),
             )
         }
         FeatureKind::SheetHem { edges, body, .. } => (
             Vec::new(),
-            solidcraft_doc::sheet::sheet_edge_names_for(&s.doc, &s.model.state(), body, s.active_component, &solidcraft_doc::plain(edges)),
+            solidcraft_doc::sheet::sheet_edge_names_for(
+                &s.doc,
+                &s.model.state(),
+                body,
+                s.active_component,
+                &solidcraft_doc::plain(edges),
+                solidcraft_doc::PickRule::Legacy,
+            ),
         ),
         // A hole's reference edges (#37) are edges of the body it is drilled into.
         FeatureKind::Hole { position, references, .. } if !references.is_empty() => {

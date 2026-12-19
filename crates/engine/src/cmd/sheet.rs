@@ -852,6 +852,8 @@ fn flange(s: &mut Session, p: &Value) -> Result<Value> {
                 end_extension: end_extension.clone(),
                 k_factor: k_factor.clone(),
                 bend_allowance: bend_allowance.clone(),
+                // The pick rule is the command's to set (see `add_feature`).
+                pick_rule: solidcraft_doc::PickRule::Legacy,
             };
             let mut before = surface_panel_counts(s);
             // Drawing the profile, the sketch and the flange are one step to undo.
@@ -918,6 +920,7 @@ fn flange(s: &mut Session, p: &Value) -> Result<Value> {
                         end_extension: None,
                         k_factor: k_factor.clone(),
                         bend_allowance: bend_allowance.clone(),
+                        pick_rule: solidcraft_doc::PickRule::Legacy,
                     },
                 )?;
             }

@@ -1187,10 +1187,16 @@ fn edge_picks(f: &Feature, mb: &ModelBody, picks: &[crate::Position], warning: &
 /// [`crate::sheet::sheet_edge_names`]) names lies now, however the sheet changed; without a name,
 /// the edge at the picked point. A name that no longer finds a free edge fails the feature,
 /// asking for the edge to be picked again. `st` holds the sheet's body as the pick found it.
-fn surface_edge_pick(st: &ModelState, sk: &crate::SurfaceSheet, name: Option<&String>, p: Vec3) -> Result<crate::sheet_surface_features::FreeEdge> {
+fn surface_edge_pick(
+    st: &ModelState,
+    sk: &crate::SurfaceSheet,
+    name: Option<&String>,
+    p: Vec3,
+    rule: crate::PickRule,
+) -> Result<crate::sheet_surface_features::FreeEdge> {
     match name.filter(|n| !n.is_empty()) {
-        Some(n) => named_free_edge(st, sk, n, p).ok_or_else(|| DocError::reselect(n.as_str())),
-        None => sk.free_edge_at(p)?.ok_or_else(|| DocError::Invalid("pick a free edge of the sheet".into())),
+        Some(n) => named_free_edge(st, sk, n, p, rule).ok_or_else(|| DocError::reselect(n.as_str())),
+        None => sk.free_edge_by(p, rule)?.ok_or_else(|| DocError::Invalid("pick a free edge of the sheet".into())),
     }
 }
 
@@ -1201,7 +1207,13 @@ fn surface_edge_pick(st: &ModelState, sk: &crate::SurfaceSheet, name: Option<&St
 /// panel) is as near the edge beside it, and read there it could take that one, whatever the name
 /// said. The middle is read only where the body's edge of that index passes through the point the
 /// name found (the mesh's edges are the B-rep's, in its order).
-fn named_free_edge(st: &ModelState, sk: &crate::SurfaceSheet, name: &str, near: Vec3) -> Option<crate::sheet_surface_features::FreeEdge> {
+fn named_free_edge(
+    st: &ModelState,
+    sk: &crate::SurfaceSheet,
+    name: &str,
+    near: Vec3,
+    rule: crate::PickRule,
+) -> Option<crate::sheet_surface_features::FreeEdge> {
     let body = st.body(&sk.body)?;
     let hit = crate::naming::locate_edge(body, name, near).ok()?;
     let reach = crate::name_lookup::pick_reach(body);
@@ -1209,8 +1221,8 @@ fn named_free_edge(st: &ModelState, sk: &crate::SurfaceSheet, name: &str, near: 
     on_it
         .then(|| solidcraft_kernel::edge_middle(&body.body, hit.edge).ok().flatten())
         .flatten()
-        .and_then(|mid| sk.free_edge_at(mid).ok().flatten())
-        .or_else(|| sk.free_edge_at(hit.point).ok().flatten())
+        .and_then(|mid| sk.free_edge_by(mid, rule).ok().flatten())
+        .or_else(|| sk.free_edge_by(hit.point, rule).ok().flatten())
 }
 
 /// Rebuild a sheet body's solid from its model.
@@ -1398,6 +1410,7 @@ fn surface_sheet_at(
     name: Option<&str>,
     pick: Option<Vec3>,
     owner: u64,
+    rule: crate::PickRule,
 ) -> Option<usize> {
     if let Some(n) = body {
         return st.surface_sheets.iter().position(|s| &s.body == n);
@@ -1409,8 +1422,8 @@ fn surface_sheet_at(
         && let Some(i) = st
             .surface_sheets
             .iter()
-            .position(|s| exact(s) && named_free_edge(st, s, n, p).is_some())
-            .or_else(|| st.surface_sheets.iter().position(|s| within(s) && named_free_edge(st, s, n, p).is_some()))
+            .position(|s| exact(s) && named_free_edge(st, s, n, p, rule).is_some())
+            .or_else(|| st.surface_sheets.iter().position(|s| within(s) && named_free_edge(st, s, n, p, rule).is_some()))
     {
         return Some(i);
     }
@@ -1418,17 +1431,24 @@ fn surface_sheet_at(
     // is the feature's.
     st.surface_sheets
         .iter()
-        .position(|s| exact(s) && !matches!(s.free_edge_at(p), Ok(None)))
-        .or_else(|| st.surface_sheets.iter().position(|s| within(s) && !matches!(s.free_edge_at(p), Ok(None))))
+        .position(|s| exact(s) && !matches!(s.free_edge_by(p, rule), Ok(None)))
+        .or_else(|| st.surface_sheets.iter().position(|s| within(s) && !matches!(s.free_edge_by(p, rule), Ok(None))))
 }
 
 /// The sheet made from surfaces an edge flange on `edges` works on: the one [`surface_sheet_at`]
 /// finds at its first pick; else, where no body is named and the first edge is split into
 /// segments, the one with a curved edge at that pick, so that the split is refused for what it
 /// is (a curved edge is no free edge, by which `surface_sheet_at` finds a sheet).
-fn surface_flange_sheet(doc: &Document, st: &ModelState, body: &Option<crate::BodyName>, f: &Feature, edges: &[crate::FlangeEdge]) -> Option<usize> {
+fn surface_flange_sheet(
+    doc: &Document,
+    st: &ModelState,
+    body: &Option<crate::BodyName>,
+    f: &Feature,
+    edges: &[crate::FlangeEdge],
+    rule: crate::PickRule,
+) -> Option<usize> {
     let first = edges.first();
-    surface_sheet_at(doc, st, body, f.edge_names.first().map(String::as_str), first.map(|e| e.point.0), f.component).or_else(|| {
+    surface_sheet_at(doc, st, body, f.edge_names.first().map(String::as_str), first.map(|e| e.point.0), f.component, rule).or_else(|| {
         let p = first.filter(|e| body.is_none() && !e.segments.is_empty())?.point.0;
         st.surface_sheets
             .iter()
@@ -1748,7 +1768,7 @@ impl Document {
     /// `component`. `None` where the build finds no sheet either (it says why).
     pub fn flange_sheet_rule(&self, st: &ModelState, body: Option<&str>, edges: &[crate::FlangeEdge], component: u64) -> Option<String> {
         let body = body.map(|b| crate::BodyName(b.to_owned()));
-        let at = surface_sheet_at(self, st, &body, None, edges.first().map(|e| e.point.0), component)?;
+        let at = surface_sheet_at(self, st, &body, None, edges.first().map(|e| e.point.0), component, crate::PickRule::Legacy)?;
         st.surface_sheets.get(at).map(|sheet| sheet.rule.clone())
     }
 
@@ -2037,7 +2057,8 @@ pub(super) fn sheet_eval(
             end_extension,
             k_factor,
             bend_allowance,
-        } if surface_flange_sheet(doc, st, body, f, edges).is_some() => {
+            pick_rule,
+        } if surface_flange_sheet(doc, st, body, f, edges, *pick_rule).is_some() => {
             if corners.len() > 2000 {
                 return Err(DocError::Invalid("at most 2000 flange corner choices are supported".into()));
             }
@@ -2089,8 +2110,9 @@ pub(super) fn sheet_eval(
             // The sheet with a free edge at the first pick; else, for an edge split into
             // segments, the one with a curved edge there, where the split is refused for what it
             // is (see `surface_flange_sheet`).
-            let at_free = surface_sheet_at(doc, st, body, f.edge_names.first().map(String::as_str), edges.first().map(|e| e.point.0), f.component);
-            let i = at_free.or_else(|| surface_flange_sheet(doc, st, body, f, edges)).ok_or_else(|| DocError::Invalid("sheet".into()))?;
+            let at_free =
+                surface_sheet_at(doc, st, body, f.edge_names.first().map(String::as_str), edges.first().map(|e| e.point.0), f.component, *pick_rule);
+            let i = at_free.or_else(|| surface_flange_sheet(doc, st, body, f, edges, *pick_rule)).ok_or_else(|| DocError::Invalid("sheet".into()))?;
             let (h, a) = (val(vals, height, Kind::Length)?, val(vals, angle, Kind::Angle)?);
             let sk = st.surface_sheets.get(i).ok_or_else(|| DocError::Invalid("sheet".into()))?;
             if sk.unfolded {
@@ -2142,7 +2164,7 @@ pub(super) fn sheet_eval(
             let before = sk.clone();
             let mut picks = Vec::with_capacity(edges.len());
             for (k, (e, runs)) in edges.iter().zip(runs_of).enumerate() {
-                let edge = match surface_edge_pick(st, &before, f.edge_names.get(k), e.point.0) {
+                let edge = match surface_edge_pick(st, &before, f.edge_names.get(k), e.point.0, *pick_rule) {
                     Ok(edge) => edge,
                     // A split edge picked on a curved edge: its stretches' fractions would follow
                     // no straight line.
@@ -2370,7 +2392,7 @@ pub(super) fn sheet_eval(
         }
         FeatureKind::SheetFlange { edges, body, .. } => Err(no_free_edge(doc, st, body, edges.first().map(|e| e.point.0), f.component)),
         FeatureKind::SheetPath { edge, sketch, curves, radius, body }
-            if surface_sheet_at(doc, st, body, None, Some(edge.0), f.component).is_some() =>
+            if surface_sheet_at(doc, st, body, None, Some(edge.0), f.component, crate::PickRule::Legacy).is_some() =>
         {
             let ss = st.sketch(sketch.0).ok_or_else(|| DocError::Unknown(format!("sketch {sketch}")))?.clone();
             if curves.is_empty() || curves.len() > sheet::MAX_PATH_LINES {
@@ -2386,7 +2408,8 @@ pub(super) fn sheet_eval(
             let path: Vec<Vec3> = chain_points(&ss, &order)?.into_iter().map(|p| ss.plane.to_world(p)).collect();
             // The path's lines, in its order: each panel past the first is keyed by its own.
             let lines = drawn_lines(&ss, &order);
-            let i = surface_sheet_at(doc, st, body, None, Some(edge.0), f.component).ok_or_else(|| DocError::Invalid("sheet".into()))?;
+            let i = surface_sheet_at(doc, st, body, None, Some(edge.0), f.component, crate::PickRule::Legacy)
+                .ok_or_else(|| DocError::Invalid("sheet".into()))?;
             let sk = st.surface_sheets.get(i).ok_or_else(|| DocError::Invalid("sheet".into()))?;
             if sk.unfolded {
                 return Err(DocError::Invalid("refold the sheet before adding flanges".into()));
@@ -2471,10 +2494,27 @@ pub(super) fn sheet_eval(
             if model { rebuild_surface_sheet(st, i) } else { Ok(()) }
         }
         FeatureKind::SheetHem { edges, length, gap, flip, body }
-            if surface_sheet_at(doc, st, body, f.edge_names.first().map(String::as_str), edges.first().map(|p| p.0), f.component).is_some() =>
+            if surface_sheet_at(
+                doc,
+                st,
+                body,
+                f.edge_names.first().map(String::as_str),
+                edges.first().map(|p| p.0),
+                f.component,
+                crate::PickRule::Legacy,
+            )
+            .is_some() =>
         {
-            let i = surface_sheet_at(doc, st, body, f.edge_names.first().map(String::as_str), edges.first().map(|p| p.0), f.component)
-                .ok_or_else(|| DocError::Invalid("sheet".into()))?;
+            let i = surface_sheet_at(
+                doc,
+                st,
+                body,
+                f.edge_names.first().map(String::as_str),
+                edges.first().map(|p| p.0),
+                f.component,
+                crate::PickRule::Legacy,
+            )
+            .ok_or_else(|| DocError::Invalid("sheet".into()))?;
             let l = val(vals, length, Kind::Length)?;
             let mut sk = st.surface_sheets.get(i).cloned().ok_or_else(|| DocError::Invalid("sheet".into()))?;
             if sk.unfolded {
@@ -2487,7 +2527,7 @@ pub(super) fn sheet_eval(
             let before = sk.clone();
             let mut found = Vec::with_capacity(edges.len());
             for (k, p) in edges.iter().enumerate() {
-                let whole = surface_edge_pick(st, &before, f.edge_names.get(k), p.0)?;
+                let whole = surface_edge_pick(st, &before, f.edge_names.get(k), p.0, crate::PickRule::Legacy)?;
                 let edge = before.edge_left_by_cuts(whole, p.0)?;
                 found.push((edge, before.hole_corners(&whole, &edge)));
             }

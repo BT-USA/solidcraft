@@ -273,15 +273,22 @@ fn capture_pick_names(s: &mut Session, step_raw: &Map<String, Value>, f: &mut Fe
                     }
                 }
             }
-            FeatureKind::SheetFlange { edges, body, .. } if need_edge_names => {
+            FeatureKind::SheetFlange { edges, body, pick_rule, .. } if need_edge_names => {
                 let points: Vec<_> = edges.iter().map(|e| e.point).collect();
-                let names = solidcraft_doc::sheet::sheet_edge_names_for(&s.doc, &st, body, f.component, &solidcraft_doc::plain(&points));
+                let names = solidcraft_doc::sheet::sheet_edge_names_for(&s.doc, &st, body, f.component, &solidcraft_doc::plain(&points), *pick_rule);
                 if names.iter().any(|n| !n.is_empty()) {
                     f.edge_names = names;
                 }
             }
             FeatureKind::SheetHem { edges, body, .. } if need_edge_names => {
-                let names = solidcraft_doc::sheet::sheet_edge_names_for(&s.doc, &st, body, f.component, &solidcraft_doc::plain(edges));
+                let names = solidcraft_doc::sheet::sheet_edge_names_for(
+                    &s.doc,
+                    &st,
+                    body,
+                    f.component,
+                    &solidcraft_doc::plain(edges),
+                    solidcraft_doc::PickRule::Legacy,
+                );
                 if names.iter().any(|n| !n.is_empty()) {
                     f.edge_names = names;
                 }

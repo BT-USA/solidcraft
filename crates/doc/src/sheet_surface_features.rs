@@ -319,6 +319,30 @@ pub struct FreeEdge {
     pub far_face: bool,
     /// The pick was exactly halfway through the thickness, as near either face.
     pub halfway: bool,
+    /// The rule the pick was read by, which the flange built from it follows.
+    pub rule: PickRule,
+}
+
+/// How a pick of an edge flange finds its edge (#34762). A flange saves the rule it was picked
+/// with, so a design saved before the rule changed reopens with the edge it was built on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickRule {
+    /// The rule before the covering end: a lap that grows its panel past the outline gives its
+    /// edge where the rip leaves the panel's material, and is ranked by that edge.
+    #[default]
+    Legacy,
+    /// The end of a covering flange's grown lap is the flange's end edge, at the outline where the
+    /// flange bends from it, ranked by the edge as it stands; a flange that moves it out by no more
+    /// than the lap is refused, naming the lap.
+    CoveringEnd,
+}
+
+impl PickRule {
+    /// Whether this is the rule a design without the field has (it is not saved).
+    pub fn is_legacy(&self) -> bool {
+        *self == PickRule::Legacy
+    }
 }
 
 /// A straight free edge to bend from: its ends and its way along it.
@@ -771,6 +795,11 @@ impl SurfaceSheet {
     /// free along the line where its lap leaves its material (see
     /// [`SurfaceSheet::free_rip_stretches`]).
     pub fn free_edge_at(&self, p: Vec3) -> Result<Option<FreeEdge>> {
+        self.free_edge_by(p, PickRule::Legacy)
+    }
+
+    /// [`SurfaceSheet::free_edge_at`] read by `rule`.
+    pub fn free_edge_by(&self, p: Vec3, rule: PickRule) -> Result<Option<FreeEdge>> {
         let dev = self.develop().map_err(|e| DocError::Invalid(e.to_string()))?;
         let folded = crate::sheet_surface_convert::fold_onto(&self.sheet, &dev, &self.places)?;
         let t = self.sheet.thickness;
@@ -780,6 +809,7 @@ impl SurfaceSheet {
         for (i, (panel, place)) in self.sheet.panels.iter().zip(&folded.places).enumerate() {
             let (Surface::Plane, Some(place)) = (&panel.surface, place) else { continue };
             let q = place.inverse().point(p);
+            let rounding = height_rounding(place, p);
             if !(q.z >= -t - 1e-6 && q.z <= 2.0 * t + 1e-6) {
                 continue;
             }
@@ -795,7 +825,7 @@ impl SurfaceSheet {
                     _ => None,
                 })
                 .collect();
-            edges.extend(self.free_rip_stretches(i, at, reach).into_iter().map(|(a, b, shown)| (a, b, false, shown)));
+            edges.extend(self.free_rip_stretches(i, at, reach, rule).into_iter().map(|(a, b, shown)| (a, b, false, shown)));
             for (a, b, own, shown) in edges {
                 // A pick is ranked by the edge as it stands (a lap that grows a panel ends past the
                 // outline the flange bends from).
@@ -814,7 +844,7 @@ impl SurfaceSheet {
                     continue;
                 }
                 if dist <= reach && best.as_ref().is_none_or(|(x, _)| dist < *x) {
-                    best = Some((dist, FreeEdge { panel: i, a, b, far_face: q.z > t / 2.0, halfway: (q.z - t / 2.0).abs() <= ON_LAP }));
+                    best = Some((dist, FreeEdge { panel: i, a, b, far_face: q.z > t / 2.0, halfway: (q.z - t / 2.0).abs() <= rounding, rule }));
                 }
             }
         }
@@ -829,7 +859,7 @@ impl SurfaceSheet {
     /// the end's edge on one face as on the other: which one it names came from the order the body
     /// lists them, so a mirror corner could build either (#34762).
     pub fn halfway_on_lap_end(&self, p: Vec3) -> Result<Option<f64>> {
-        let Some(edge) = self.free_edge_at(p)? else { return Ok(None) };
+        let Some(edge) = self.free_edge_by(p, PickRule::CoveringEnd)? else { return Ok(None) };
         if !edge.halfway {
             return Ok(None);
         }
@@ -883,7 +913,7 @@ impl SurfaceSheet {
     /// its own (a cut took it). Each runs along that line with the panel's material on its left.
     /// Only a straight rip cut alike all along, between flat panels, is read (see [`lap_band`]);
     /// along any other the edge stays the rip's.
-    fn free_rip_stretches(&self, i: usize, at: Vec2, reach: f64) -> Vec<(Vec2, Vec2, (Vec2, Vec2))> {
+    fn free_rip_stretches(&self, i: usize, at: Vec2, reach: f64, rule: PickRule) -> Vec<(Vec2, Vec2, (Vec2, Vec2))> {
         let t = self.sheet.thickness;
         let plane = |k: usize| self.sheet.panels.get(k).filter(|x| matches!(x.surface, Surface::Plane));
         let mut out = Vec::new();
@@ -904,7 +934,7 @@ impl SurfaceSheet {
                 // edge too and meets it.
                 // The edge it gives is the outline's, where a flange bends from the panel (the lap
                 // beyond it is the rip's).
-                let grown = band.cut < -ON_LAP;
+                let grown = rule == PickRule::CoveringEnd && band.cut < -ON_LAP;
                 let on_outline = LapBand { cut: 0.0, ..band };
                 let (line, held, met) = if grown {
                     (&on_outline, reaches(&own.region, &on_outline), if other.cut < -ON_LAP { reaches(&there.region, &other) } else { Vec::new() })
@@ -1572,7 +1602,7 @@ impl SurfaceSheet {
             // that much past the outline. A bend that moves the edge out by no more than that
             // leaves the rip's edge inside the panel and the lap sticking out of the bend, so the
             // sheet cannot be laid flat (#34762). Moving it out by more covers the lap.
-            if by > 1e-9 {
+            if by > 1e-9 && edge.rule == PickRule::CoveringEnd {
                 for joint in &self.sheet.joints {
                     let JointKind::Rip(rip) = &joint.kind else { continue };
                     for (on, on_a) in [(&joint.a, true), (&joint.b, false)] {
@@ -3723,7 +3753,7 @@ impl SurfaceSheet {
                 _ => None,
             })
             .max_by(|x, y| x.0.total_cmp(&y.0))
-            .map(|(_, a, b)| FreeEdge { panel: an.panel, a, b, far_face: false, halfway: false })
+            .map(|(_, a, b)| FreeEdge { panel: an.panel, a, b, far_face: false, halfway: false, rule: PickRule::Legacy })
             .ok_or_else(|| DocError::Invalid("the flange has no far edge to bend again".into()))
     }
 
@@ -4515,6 +4545,29 @@ const RIP_EVEN: f64 = 1e-9;
 /// stretch along the rip must be to be one: a rounding, as [`SurfaceSheet::joint_along`] takes an
 /// edge on an anchor.
 const ON_LAP: f64 = 1e-6;
+
+/// The most the computed height of a pick `p` above a panel's face can differ from its exact value
+/// (mm), for the placement `place` as stored (#34762). Its inverse takes the height as
+/// `((c.x p.x + c.y p.y) + c.z p.z) + shift` where `c` is the placement's stored Z axis, because
+/// `Rigid3::inverse` transposes the turn (`place.z.x`, `place.z.y`, `place.z.z`: stored values, not assumed to be at most 1) and `shift`
+/// is `-((c.x s.x + c.y s.y) + c.z s.z)` for the placement's shift `s`. Each is a sum of three
+/// products, three roundings deep, and one more rounding joins them: by the standard bound each is
+/// off by at most `g4` times the sum of the sizes of its terms, `g4 = 4u / (1 - 4u)` with
+/// `u = EPSILON / 2` one rounding, and `g4 <= 5u` for such `u`. So the error is at most
+/// `5u * S` for `S = sum |c_i p_i| + sum |c_i s_i|`. `S` itself is six products and five sums of
+/// non-negative terms, so computed it is within a factor `1 - g6` of its value (`g6 <= 7u`):
+/// `S_true <= S / (1 - 7u) <= S (1 + 14u)`. Telling a height from halfway then rounds one
+/// difference, by `1 + u`: a computed distance from halfway greater than this bound, times
+/// `1 + u`, is a true distance greater than the error. `5u (1 + 14u)(1 + u) <= 5u (1 + 16u)`.
+/// What the placement's stored numbers differ from the panel's true position by is not in it.
+fn height_rounding(place: &Rigid3, p: Vec3) -> f64 {
+    let u = f64::EPSILON / 2.0;
+    let c = [place.z.x, place.z.y, place.z.z];
+    let at = [p.x, p.y, p.z];
+    let by = [place.shift.x, place.shift.y, place.shift.z];
+    let size: f64 = (0..3).map(|i| (c[i] * at[i]).abs()).sum::<f64>() + (0..3).map(|i| (c[i] * by[i]).abs()).sum::<f64>();
+    5.0 * u * size * (1.0 + 16.0 * u)
+}
 
 /// How far (mm) a fold's zone reaches along its line past a curved end of the outline: past the
 /// sag of the chords the end was measured on (1e-4 mm), so that the zone holds the curve's bulge.
@@ -6083,8 +6136,8 @@ mod tests {
         sheet.sheet.panels.truncate(1);
         sheet.sheet.joints.clear();
         sheet.places = vec![Some(Rigid3::IDENTITY)];
-        let first = FreeEdge { panel: 0, a: Vec2::ZERO, b: Vec2::new(120.0, 0.0), far_face: false, halfway: false };
-        let second = FreeEdge { panel: 0, a: first.b, b: Vec2::new(120.0, 90.0), far_face: false, halfway: false };
+        let first = FreeEdge { panel: 0, a: Vec2::ZERO, b: Vec2::new(120.0, 0.0), far_face: false, halfway: false, rule: PickRule::Legacy };
+        let second = FreeEdge { panel: 0, a: first.b, b: Vec2::new(120.0, 90.0), far_face: false, halfway: false, rule: PickRule::Legacy };
         let covering = sheet.add_flange_on(first, first_height, turn, 2.0, "inside", HeightFrom::Outer, true).unwrap();
         let covered = sheet.add_flange_on(second, second_height, turn, 2.0, "inside", HeightFrom::Outer, true).unwrap();
         (sheet, [covering, covered])
@@ -6452,7 +6505,8 @@ mod tests {
         let made = crate::SurfaceSheet::base("Plate", "R", &rule, cad_values::Plane::XY, plate, &[], 1);
         let (mut sheet, _) = made.unwrap_or_else(|e| panic!("the plate: {e}"));
         let before = sheet.clone();
-        let edge = super::FreeEdge { panel: 0, a: Vec2::new(0.0, 0.0), b: Vec2::new(100.0, 0.0), far_face: false, halfway: false };
+        let edge =
+            super::FreeEdge { panel: 0, a: Vec2::new(0.0, 0.0), b: Vec2::new(100.0, 0.0), far_face: false, halfway: false, rule: PickRule::Legacy };
         let cases = [
             (8.0, f64::NAN, "the hem gap is not finite"),
             (8.0, f64::INFINITY, "the hem gap is not finite"),
@@ -6850,7 +6904,7 @@ mod tests {
                     .unwrap();
                 let left = crate::sheet_surface_cuts::region_holds(panel, x.lerp(y, 0.5) + (y - x).perp() * 1e-6);
                 let (a, b) = if left { (x, y) } else { (y, x) };
-                FreeEdge { panel: 0, a, b, far_face: false, halfway: false }
+                FreeEdge { panel: 0, a, b, far_face: false, halfway: false, rule: PickRule::Legacy }
             })
             .collect();
         (sheet, edges)
@@ -7095,6 +7149,7 @@ mod tests {
             end_extension: None,
             k_factor: None,
             bend_allowance: None,
+            pick_rule: Default::default(),
         };
         let id = doc.add_feature(flange, None).unwrap();
         doc.feature_mut(id).unwrap().edge_names = names;
@@ -7434,5 +7489,30 @@ mod tests {
                 "at = {at}: setback should find the snapped side"
             );
         }
+    }
+
+    /// A pick exactly halfway through the sheet's thickness on a turned panel still counts as halfway
+    /// where the heights round (#34762): the placement's stored numbers are far from 0 and 1, and the
+    /// computed height is off by more than an ulp of 0.75, within the bound `height_rounding` gives.
+    #[test]
+    fn a_pick_halfway_on_a_turned_panel_is_halfway_whatever_the_rounding() {
+        let d = 1.0 / 140_737_488_355_328.0;
+        let root7 = 7f64.sqrt();
+        let (x, y) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(-root7 / 4.0, 0.0, 0.75));
+        let z = Vec3::new(x.y * y.z - x.z * y.y, x.z * y.x - x.x * y.z, x.x * y.y - x.y * y.x);
+        let place = Rigid3 { x, y, z, shift: Vec3::new(21.0 + d, 0.0, 0.0) };
+        let p = Vec3::new(22.0 + d, 0.0, 0.0);
+        let rounding = height_rounding(&place, p);
+        let height = place.inverse().point(p).z;
+        // The exact height is 0.75, half of the 1.5 sheet; the computed one is not exactly that.
+        assert!(height != 0.75, "the rounding this test exists for did not happen: {height}");
+        assert!((height - 0.75).abs() <= rounding, "computed {height} is {} off, more than the bound {rounding}", (height - 0.75).abs());
+        // A pick a real distance off halfway is not within it.
+        let off = Vec3::new(22.0 + d + 1e-9, 0.0, 0.0);
+        assert!((place.inverse().point(off).z - 0.75).abs() > height_rounding(&place, off));
+        // The bound grows with the sizes it is rounded from: none for a pick at the origin of a
+        // panel that does not shift.
+        let flat = Rigid3 { x: Vec3::new(1.0, 0.0, 0.0), y: Vec3::new(0.0, 1.0, 0.0), z: Vec3::new(0.0, 0.0, 1.0), shift: Vec3::ZERO };
+        assert_eq!(height_rounding(&flat, Vec3::new(5.0, 7.0, 0.0)), 0.0);
     }
 }

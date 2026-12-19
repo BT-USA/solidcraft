@@ -3309,6 +3309,11 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[walk(length = "Bend allowance")]
         bend_allowance: Option<Expr>,
+        /// How these flanges' picks find their edges (#34762): `covering_end` for flanges picked
+        /// since the end of a covering flange's grown lap became that flange's end edge; none (or
+        /// `legacy`) for a design saved before, which reopens with the edges it was built on.
+        #[serde(default, skip_serializing_if = "crate::PickRule::is_legacy")]
+        pick_rule: crate::PickRule,
     },
     /// A corner shared by two bends, saved by their source-edge identities.
     SheetCornerJoin {
