@@ -4177,3 +4177,72 @@ fn a_band_corner_on_a_triangle_base_a_hair_from_its_slant_keeps_the_triangle() {
     all_fixes();
     band_union_rows();
 }
+
+/// The merged corner of the test above is refused by name wherever the planar boolean runs it:
+/// when the triangle and the band are the two regions of one operand (their boxes touch, so
+/// building the operand unites them), when they are two holes taken from one region, and with
+/// the kernel's own failure code on the call (not the code of a failure ops decided itself).
+#[test]
+fn a_merged_corner_refused_while_building_an_operand_is_named_with_the_kernels_code() {
+    all_fixes();
+    let i = 2.5e-5;
+    let region = |p: &[Vec2]| Region2 {
+        outer: Loop2::polygon(p),
+        holes: vec![],
+    };
+    let triangle = region(&[v(0.0, 5.0), v(100.0, 5.0), v(50.0, 25.0)]);
+    let band = region(&[v(i, 0.0), v(100.0 - i, 0.0), v(100.0 - i, 5.0), v(i, 5.0)]);
+    let far_square = region(&[v(300.0, 0.0), v(310.0, 0.0), v(310.0, 10.0), v(300.0, 10.0)]);
+    let named = |out: &solidcore_ops::Result<Vec<Region2>>, what: &str| match out {
+        Err(Error::MergedVertexReaches { needed, fits_below }) => {
+            assert!(
+                needed.is_finite() && fits_below.is_some_and(|b| b < *needed),
+                "{what}: needed {needed:e} fits below {fits_below:?}"
+            );
+        }
+        other => panic!("{what}: {other:?}"),
+    };
+    // both regions in the one operand, in both orders, the other operand far away
+    for pair in [
+        [triangle.clone(), band.clone()],
+        [band.clone(), triangle.clone()],
+    ] {
+        let _ = session::take_failure_code();
+        let out = planar_regions_boolean(
+            &pair,
+            std::slice::from_ref(&far_square),
+            BooleanOp::Union,
+            1e-7,
+        );
+        named(&out, "both in the first operand");
+        let code = session::take_failure_code().expect("a failed call leaves its code");
+        assert_eq!(code.call, "planar_regions_boolean");
+        assert_ne!(code.kind, solidcore_ops::FailureCode::OPS, "{code}");
+        assert!(!code.operation.is_empty(), "{code}");
+        // and in the second operand
+        let out = planar_regions_boolean(
+            std::slice::from_ref(&far_square),
+            &pair,
+            BooleanOp::Union,
+            1e-7,
+        );
+        named(&out, "both in the second operand");
+    }
+    // the two as holes of one region: the holes are united, then taken from its material
+    let plate = Region2 {
+        outer: Loop2::polygon(&[
+            v(-20.0, -20.0),
+            v(120.0, -20.0),
+            v(120.0, 40.0),
+            v(-20.0, 40.0),
+        ]),
+        holes: vec![triangle.outer.clone(), band.outer.clone()],
+    };
+    let out = planar_regions_boolean(
+        std::slice::from_ref(&plate),
+        std::slice::from_ref(&far_square),
+        BooleanOp::Union,
+        1e-7,
+    );
+    named(&out, "two holes");
+}

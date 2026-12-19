@@ -46,7 +46,7 @@ use crate::body::Contract;
 use crate::body::{finish, Body, Expect};
 use crate::boolean::{union_all_with, BooleanOp};
 use crate::order::{self, Order};
-use crate::session::{read_body, run, run_on, Answer};
+use crate::session::{noted, read_body, run, run_on, Answer};
 use crate::{Error, Result};
 
 /// Whether a generated cubic matches a trimmed interval of a source cubic, in either direction.
@@ -125,6 +125,30 @@ fn combine_working(
     })
 }
 
+/// [`combine_working`], where a merged corner that reaches a corner it does not bound is the
+/// named [`Error::MergedVertexReaches`] (with the tolerance that fits) noted for the call, so
+/// its failure code is the kernel's kind and operation, and not the kernel's bare error. Every
+/// planar boolean the recipes run goes through here, the unions that build one operand and the
+/// holes taken from its material included.
+fn combine_named(
+    k: &mut Kernel,
+    a: WorkingSheet,
+    b: WorkingSheet,
+    op: BooleanOp,
+    history: &mut BoundaryHistory,
+) -> solidcore::Result<std::result::Result<Option<WorkingSheet>, Error>> {
+    match combine_working(k, a, b, op, history) {
+        Ok(combined) => Ok(Ok(combined)),
+        Err(e) => match e.boolean_failure() {
+            Some(&BooleanFailure::MergedVertexReaches { needed, fits_below }) => Ok(Err(noted(
+                &e,
+                Error::MergedVertexReaches { needed, fits_below },
+            ))),
+            _ => Err(e),
+        },
+    }
+}
+
 /// Sheets united in the original balanced rounds, retaining the same refusal.
 fn united_working(
     k: &mut Kernel,
@@ -136,9 +160,12 @@ fn united_working(
         let mut iter = sheets.into_iter();
         while let Some(a) = iter.next() {
             next.push(match iter.next() {
-                Some(b) => match combine_working(k, a, b, BooleanOp::Union, history)? {
-                    Some(u) => u,
-                    None => return Ok(Err(Error::Unsupported("a union of planar faces is empty"))),
+                Some(b) => match combine_named(k, a, b, BooleanOp::Union, history)? {
+                    Ok(Some(u)) => u,
+                    Ok(None) => {
+                        return Ok(Err(Error::Unsupported("a union of planar faces is empty")))
+                    }
+                    Err(e) => return Ok(Err(e)),
                 },
                 None => a,
             });
@@ -362,9 +389,12 @@ fn sheet_of_working(
         };
         sheets.push(match united_working(k, holes, history)? {
             Ok(Some(holes)) => {
-                match combine_working(k, material, holes, BooleanOp::Subtract, history)? {
-                    Some(s) => s,
-                    None => return Ok(Err(Error::Unsupported("the holes take all the material"))),
+                match combine_named(k, material, holes, BooleanOp::Subtract, history)? {
+                    Ok(Some(s)) => s,
+                    Ok(None) => {
+                        return Ok(Err(Error::Unsupported("the holes take all the material")))
+                    }
+                    Err(e) => return Ok(Err(e)),
                 }
             }
             Ok(None) => material,
@@ -547,18 +577,9 @@ fn planar_regions_boolean_impl(
             Ok(s) => s,
             Err(e) => return Ok(Out(Err(e))),
         };
-        let combined = match combine_working(k, sa, sb, op, &mut history) {
+        let combined = match combine_named(k, sa, sb, op, &mut history)? {
             Ok(combined) => combined,
-            // a merged corner that reaches one it does not bound is named, with the
-            // tolerance that would fit, not a bare status
-            Err(e) => {
-                return match e.boolean_failure() {
-                    Some(&BooleanFailure::MergedVertexReaches { needed, fits_below }) => {
-                        Ok(Out(Err(Error::MergedVertexReaches { needed, fits_below })))
-                    }
-                    _ => Err(e),
-                };
-            }
+            Err(e) => return Ok(Out(Err(e))),
         };
         let Some(r) = combined else {
             return Ok(Out(Ok((Vec::new(), None))));

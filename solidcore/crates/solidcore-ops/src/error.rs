@@ -1959,6 +1959,12 @@ impl std::fmt::Display for Error {
                      needs a tolerance of {needed:e} to cover them and so reaches a corner it \
                      does not bound; a tolerance below {below:e} would not"
                 ),
+                // a measure that is not finite covers nothing, and says nothing of what is near
+                None if !needed.is_finite() => f.write_str(
+                    "two corners within the tolerance of each other would merge into one whose \
+                     tolerance cannot be measured, so it reaches a corner it does not bound, \
+                     and no tolerance avoids that",
+                ),
                 None => write!(
                     f,
                     "two corners within the tolerance of each other would merge into one that \
@@ -2412,6 +2418,12 @@ mod named_primitive_refusal_tests {
             assert_eq!(
                 said.contains("a tolerance below"),
                 fits_below.is_some(),
+                "{said}"
+            );
+            // a nearby corner is only claimed where a size was measured
+            assert_eq!(
+                said.contains("closer than its own tolerance"),
+                fits_below.is_none() && needed.is_finite(),
                 "{said}"
             );
         }
