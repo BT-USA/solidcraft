@@ -1418,12 +1418,18 @@ type FlatPiece = (Segment2, Option<Segment2>);
 ///
 /// Cost: halving a span shrinks how far its control points stray from its chord about four
 /// times a level, so a span whose control points stray `d` from its chord gives about
-/// `sqrt(d / tol)` pieces (a quarter circle of radius 0.5 at 2.5e-7: about 2^10).
+/// `sqrt(d / tol)` pieces (a quarter circle of radius 0.5 at 2.5e-7: about 2^10). `None` when
+/// the boundary would give more than [`MAX_OVERLAP_PIECES`]: it is counted before a piece is
+/// kept, so a curve that would take 2^24 pieces (a span of 256 at the rounding of its
+/// coordinates) stops at the limit and does not fill the memory first.
 fn flat_pieces(r: &Region2, tol: f64) -> Option<(Vec<FlatPiece>, Vec<Segment2>)> {
     let (mut pieces, mut chords) = (Vec::new(), Vec::new());
     let mut todo: Vec<(Vec<H2>, u32)> = boundary_spans(r)?.into_iter().map(|c| (c, 0)).collect();
     while let Some((c, depth)) = todo.pop() {
         if let Some(chord) = flat_chord(&c, tol) {
+            if pieces.len() >= MAX_OVERLAP_PIECES {
+                return None;
+            }
             pieces.push((hull_box(&c), Some(chord)));
             chords.push(chord);
         } else if depth < MAX_OVERLAP_DEPTH {
@@ -1431,6 +1437,9 @@ fn flat_pieces(r: &Region2, tol: f64) -> Option<(Vec<FlatPiece>, Vec<Segment2>)>
             todo.push((l, depth + 1));
             todo.push((r, depth + 1));
         } else {
+            if pieces.len() >= MAX_OVERLAP_PIECES {
+                return None;
+            }
             pieces.push((hull_box(&c), None));
         }
     }
@@ -1724,10 +1733,10 @@ pub fn regions_overlap(a: &Region2, b: &Region2, eps: f64) -> Option<bool> {
     }
 }
 
-/// How wide (mm) the band round a boundary is, inside which [`regions_share_no_area`] cannot
-/// tell two boundaries apart: 64 units in the last place of the largest coordinate of
-/// `regions`, which is the least a coordinate is known to. `None` where a region is malformed
-/// or every coordinate is zero.
+/// How wide (mm) the band round a boundary is, inside which [`lie_clear`] cannot tell two
+/// boundaries apart: 64 units in the last place of the largest coordinate of `regions`, which is
+/// the least a coordinate is known to. `None` where a region is malformed or every coordinate is
+/// zero.
 fn rounding_band<'a>(regions: impl Iterator<Item = &'a Region2>) -> Option<f64> {
     let mut reach = 0.0_f64;
     for region in regions {
@@ -1742,21 +1751,50 @@ fn rounding_band<'a>(regions: impl Iterator<Item = &'a Region2>) -> Option<f64> 
     (band.is_finite() && band > 0.0).then_some(band)
 }
 
-/// Whether no region of `a` shares area with any region of `b`, each region read as one wound
-/// its outer loop counter-clockwise and its holes clockwise whichever way it was given: what
-/// the two have in common is empty, the regions only touching or lying apart. Proved to the
-/// rounding of their own coordinates and no looser ([`regions_overlap`] at [`rounding_band`],
-/// decided for every pair), so any sliver of area two regions share, however thin and however
-/// far inside a tolerance, is area they share. `false` where a pair is not decided or a loop's
-/// sense is not.
-#[must_use]
-pub fn regions_share_no_area(a: &[Region2], b: &[Region2]) -> bool {
-    if a.is_empty() || b.is_empty() {
-        return true;
-    }
-    let Some(eps) = rounding_band(a.iter().chain(b)) else {
+/// Whether the boundaries of two regions (wound as [`regions_share_no_area`] winds them) lie
+/// clear of each other, each by more than a band `eps` and neither region inside the other:
+/// every piece of each boundary is farther than `eps` from the other's, and outside it. Two
+/// regions so placed share no area. The band is the pair's own rounding band times `2^30`
+/// first, then times `2^15`, then the rounding band itself: any band at least the rounding band
+/// proves it, a wide one is cheap and a narrow one is where two boundaries come close. `false`
+/// where a piece comes nearer than the narrowest band, a clear piece lies inside the other
+/// region (they share area), or the walk passes [`MAX_OVERLAP_PIECES`].
+fn lie_clear(x: &Region2, y: &Region2) -> bool {
+    let Some(band) = rounding_band([x, y].into_iter()) else {
         return false;
     };
+    for widen in [30, 15, 0] {
+        let eps = band * f64::from(1u32 << widen);
+        let Some((x_in_y, x_near)) = pieces_against(x, y, eps) else {
+            continue;
+        };
+        if x_in_y {
+            return false;
+        }
+        let Some((y_in_x, y_near)) = pieces_against(y, x, eps) else {
+            continue;
+        };
+        if y_in_x {
+            return false;
+        }
+        if x_near.is_empty() && y_near.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether no region of `a` shares area with any region of `b`, each region read as one wound
+/// its outer loop counter-clockwise and its holes clockwise whichever way it was given: what
+/// the two have in common is empty, the regions only touching or lying apart. Each pair is
+/// decided on its own coordinates and no looser than they are given: a pair of straight-edged
+/// regions exactly, by the signs of exact determinants, with no band, so any sliver of area two
+/// regions share, however thin, is area they share and an edge lying along another one the
+/// opposite way only touches it; a pair with a curved boundary only where its boundaries lie
+/// clear of each other ([`lie_clear`]), never by being close. `false` where a pair is not decided
+/// or a loop's sense is not.
+#[must_use]
+pub fn regions_share_no_area(a: &[Region2], b: &[Region2]) -> bool {
     // a loop that runs the other way than the sense it should have is reversed
     let wound = |r: &Region2| -> Option<Region2> {
         let toward = |lp: &Loop2, counter: bool| -> Option<Loop2> {
@@ -1782,8 +1820,10 @@ pub fn regions_share_no_area(a: &[Region2], b: &[Region2]) -> bool {
     ) else {
         return false;
     };
-    a.iter()
-        .all(|x| b.iter().all(|y| regions_overlap(x, y, eps) == Some(false)))
+    a.iter().all(|x| {
+        b.iter()
+            .all(|y| super::apart::straight_regions_apart(x, y).unwrap_or_else(|| lie_clear(x, y)))
+    })
 }
 
 /// Whether a section drawn on the frame `start` and the same section drawn on the frame `end`

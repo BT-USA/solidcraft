@@ -5162,6 +5162,186 @@ fn regions_that_part_a_hair_from_a_shared_corner_share_no_area() {
     }
 }
 
+/// What two regions share is read from those two alone: a square far away in either set does not
+/// widen the rounding the pair is proved to, so a sliver of overlap (a quarter of a tolerance, or
+/// `2^-42`, or far less) is never lost to it, and an exact touch stays a touch whichever the
+/// windings and the far square.
+#[test]
+fn a_sliver_of_shared_area_is_not_lost_to_a_region_far_away() {
+    use super::profile::regions_share_no_area;
+    let inset = 2.5e-5;
+    let triangle = Region2 {
+        outer: polygon(&[p(0.0, 5.0), p(100.0, 5.0), p(50.0, 25.0)]),
+        holes: vec![],
+    };
+    let band = Region2 {
+        outer: polygon(&[
+            p(inset, 0.0),
+            p(100.0 - inset, 0.0),
+            p(100.0 - inset, 5.0),
+            p(inset, 5.0),
+        ]),
+        holes: vec![],
+    };
+    let far = rectangle(p(4_194_304.0, 0.0), p(4_195_328.0, 1024.0));
+    let tops = [
+        (0.0, true),
+        (2.5e-8, false),
+        ((1.0 / (1_u64 << 42) as f64), false),
+        ((1.0 / (1_u64 << 60) as f64), false),
+    ];
+    for (top, touches) in tops {
+        for turned in [false, true] {
+            let mut corners = vec![p(-1.0, -1.0), p(101.0, -1.0), p(101.0, top), p(-1.0, top)];
+            if turned {
+                corners.reverse();
+            }
+            let strip = Region2 {
+                outer: polygon(&corners),
+                holes: vec![],
+            };
+            let operand = [triangle.clone(), band.clone()];
+            for (with_far, near_side) in [(false, false), (true, false), (true, true)] {
+                let mut other = vec![strip.clone()];
+                let mut one = operand.to_vec();
+                if with_far && near_side {
+                    one.push(far.clone());
+                } else if with_far {
+                    other.push(far.clone());
+                }
+                assert_eq!(
+                    regions_share_no_area(&one, &other),
+                    touches,
+                    "strip top {top:e}, turned {turned}, far square {with_far}/{near_side}"
+                );
+            }
+        }
+    }
+}
+
+/// Regions of straight edges are told apart exactly: the shapes that touch along an edge, at a
+/// corner or at a point of an edge only touch; every way they can share area, from one corner
+/// inside the other to a square within a hole's ring, is area shared.
+#[test]
+fn straight_regions_are_told_apart_exactly_edge_by_edge() {
+    use super::profile::regions_share_no_area;
+    let sq = |x0: f64, y0: f64, x1: f64, y1: f64| rectangle(p(x0, y0), p(x1, y1));
+    let apart = |a: &Region2, b: &Region2| {
+        let forward = regions_share_no_area(std::slice::from_ref(a), std::slice::from_ref(b));
+        let back = regions_share_no_area(std::slice::from_ref(b), std::slice::from_ref(a));
+        assert_eq!(
+            forward, back,
+            "the order of the operands changes the answer"
+        );
+        forward
+    };
+    let base = sq(0.0, 0.0, 10.0, 10.0);
+    // along an edge, at a corner, at a point of an edge, and clear of it
+    assert!(apart(&base, &sq(10.0, 0.0, 20.0, 10.0)));
+    assert!(apart(&base, &sq(10.0, 10.0, 20.0, 20.0)));
+    assert!(apart(&base, &sq(10.0, 3.0, 20.0, 4.0)));
+    assert!(apart(&base, &sq(11.0, 0.0, 12.0, 10.0)));
+    // an edge shared in part, still only touching
+    assert!(apart(&base, &sq(10.0, 5.0, 20.0, 15.0)));
+    // overlapping by a corner, by an edge's width, crossing like a plus, one inside the other,
+    // and the same square twice
+    assert!(!apart(&base, &sq(9.0, 9.0, 20.0, 20.0)));
+    assert!(!apart(&base, &sq(9.0, 0.0, 20.0, 10.0)));
+    assert!(!apart(&sq(0.0, 4.0, 10.0, 6.0), &sq(4.0, 0.0, 6.0, 10.0)));
+    assert!(!apart(&base, &sq(2.0, 2.0, 3.0, 3.0)));
+    assert!(!apart(&base, &base));
+    // a diamond whose corner enters a side, and one only touching it
+    let diamond = |cx: f64| Region2 {
+        outer: polygon(&[p(cx - 2.0, 5.0), p(cx, 3.0), p(cx + 2.0, 5.0), p(cx, 7.0)]),
+        holes: vec![],
+    };
+    assert!(apart(&base, &diamond(12.0)));
+    assert!(!apart(&base, &diamond(11.0)));
+    // a square in the hole of a ring is apart from it, one across the ring's band is not
+    let ring = Region2 {
+        outer: polygon(&[p(0.0, 0.0), p(10.0, 0.0), p(10.0, 10.0), p(0.0, 10.0)]),
+        holes: vec![polygon(&[
+            p(3.0, 3.0),
+            p(3.0, 7.0),
+            p(7.0, 7.0),
+            p(7.0, 3.0),
+        ])],
+    };
+    assert!(apart(&ring, &sq(4.0, 4.0, 6.0, 6.0)));
+    assert!(apart(&ring, &sq(3.0, 3.0, 7.0, 7.0)));
+    assert!(!apart(&ring, &sq(2.0, 4.0, 4.0, 6.0)));
+    assert!(!apart(&ring, &sq(1.0, 1.0, 2.0, 2.0)));
+    // the nearest a pair of doubles comes: a square one unit in the last place inside another
+    let hair = f64::from_bits(10.0_f64.to_bits() - 1);
+    assert!(!apart(&base, &sq(hair, 0.0, 20.0, 10.0)));
+    assert!(apart(&base, &sq(10.0, 0.0, 20.0, 10.0)));
+}
+
+/// A boundary that is not straight is proved apart only where it lies clear of the other by a
+/// rounding band, never by being close to it: a circle far from a square is apart, one
+/// overlapping it or touching it is not told so, and a curve that would take more than the
+/// piece limit to flatten that finely is left undecided at once (a quadratic Bézier of span 256,
+/// which at the rounding of its coordinates takes about 2^24 pieces, was filled in whole first:
+/// over a gigabyte for one curve).
+#[test]
+fn a_curved_boundary_is_apart_only_where_it_is_clear_and_is_bounded() {
+    use super::profile::{pieces_against, regions_share_no_area, MAX_BEZIER_CTRL};
+    let disc = |c: Point2, r: f64| Region2 {
+        outer: circle(c, r),
+        holes: vec![],
+    };
+    let square = rectangle(p(30.0, -5.0), p(40.0, 5.0));
+    assert!(regions_share_no_area(
+        &[disc(p(0.0, 0.0), 10.0)],
+        std::slice::from_ref(&square)
+    ));
+    assert!(!regions_share_no_area(
+        &[disc(p(30.0, 0.0), 10.0)],
+        std::slice::from_ref(&square)
+    ));
+    // tangent: the circle's rightmost point on the square's left edge
+    assert!(!regions_share_no_area(
+        &[disc(p(20.0, 0.0), 10.0)],
+        std::slice::from_ref(&square)
+    ));
+
+    let flat = rectangle(p(0.0, 1.0), p(100.0, 5.0));
+    let bowl = |lift: f64| {
+        let mut ctrl = [p(0.0, 0.0); MAX_BEZIER_CTRL];
+        ctrl[..3].copy_from_slice(&[
+            p(128.0, -128.0 + lift),
+            p(0.0, lift),
+            p(-128.0, -128.0 + lift),
+        ]);
+        Region2 {
+            outer: Loop2 {
+                segs: vec![
+                    Seg2::Bezier { n: 2, p: ctrl },
+                    Seg2::Line {
+                        a: p(-128.0, -128.0 + lift),
+                        b: p(128.0, -128.0 + lift),
+                    },
+                ],
+            },
+            holes: vec![],
+        }
+    };
+    // wholly below the flat region: apart, proved at a band a few thousand times the rounding
+    assert!(regions_share_no_area(
+        std::slice::from_ref(&flat),
+        &[bowl(0.0)]
+    ));
+    // its apex inside the flat region: they share area
+    assert!(!regions_share_no_area(
+        std::slice::from_ref(&flat),
+        &[bowl(67.0)]
+    ));
+    // flattened to the rounding of its own coordinates the bowl would take about 2^24 pieces:
+    // the walk stops at the limit and says so, without having kept them
+    let eps = 64.0 * f64::EPSILON * 128.0;
+    assert_eq!(pieces_against(&flat, &bowl(0.0), eps), None);
+}
+
 /// Two squares meeting at a corner decide by the directions of their edges there: the corner
 /// of one square on the corner of the other, side by side or one inside the other's quarter.
 #[test]

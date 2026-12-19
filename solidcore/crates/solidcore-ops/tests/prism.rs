@@ -4690,21 +4690,34 @@ fn an_intersection_is_called_empty_only_where_no_area_is_shared() {
     );
     let code = session::take_failure_code();
     let called = *calls.lock().unwrap();
-    // overlapping by a sliver inside the tolerance's band, and by more
-    let slivers: Vec<_> = [eps / 4.0, eps / 2.0, 2.0 * eps, 1e-4]
-        .into_iter()
-        .map(|top| {
-            (
-                top,
-                planar_regions_boolean(
-                    &operand,
-                    std::slice::from_ref(&strip(top)),
-                    BooleanOp::Intersect,
-                    eps,
-                ),
-            )
-        })
-        .collect();
+    // overlapping by a sliver inside the tolerance's band, and by more; and again with a square
+    // far away in the other operand, which does not widen what the pair is proved to
+    let far = region(&[
+        v(4_194_304.0, 0.0),
+        v(4_195_328.0, 0.0),
+        v(4_195_328.0, 1024.0),
+        v(4_194_304.0, 1024.0),
+    ]);
+    let slivers: Vec<_> = [
+        eps / 4.0,
+        eps / 2.0,
+        2.0 * eps,
+        1e-4,
+        (1.0 / (1_u64 << 42) as f64),
+    ]
+    .into_iter()
+    .flat_map(|top| [(top, false), (top, true)])
+    .map(|(top, with_far)| {
+        let mut other = vec![strip(top)];
+        if with_far {
+            other.push(far.clone());
+        }
+        (
+            top,
+            planar_regions_boolean(&operand, &other, BooleanOp::Intersect, eps),
+        )
+    })
+    .collect();
     session::set_failure_hook(None);
 
     assert!(touching.as_ref().is_ok_and(Vec::is_empty), "{touching:?}");
