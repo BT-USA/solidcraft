@@ -454,6 +454,7 @@ pub use distance::body_distance;
 pub use distance::body_distance_from_mesh;
 pub use distance::edges_closest;
 pub use distance::faces_closest;
+pub use distance::faces_within;
 pub use distance::interiors_disjoint;
 pub use distance::overlap_witness;
 pub use distance::penetration_at;
