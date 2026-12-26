@@ -5040,6 +5040,65 @@ pub(crate) mod tests {
         assert_eq!(within(&low, &[], &high, &[0], 1.0), Err(Error::Argument));
     }
 
+    /// Faces nearest each other on their rims come within every reach from their nearest distance
+    /// on, just past it too: ends of the rims' pieces that lie nearer than the reach, but not
+    /// nearest, answer the question and do not hide the nearest points.
+    #[test]
+    fn faces_nearest_on_their_rims_are_within_every_reach_past_their_distance() {
+        type Pick = fn(&SurfaceKind) -> bool;
+        all_fixes();
+        let moved = |b: Body, by: [f64; 3]| {
+            b.transform(&[
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [by[0], by[1], by[2], 1.0],
+            ])
+            .unwrap();
+            b
+        };
+        let o = [0.0, 0.0, 0.0];
+        let cylinders = (
+            crate::make_cylinder(o, 2.0, 5.0).unwrap(),
+            moved(crate::make_cylinder(o, 4.0, 5.0).unwrap(), [0.0, 8.0, 11.0]),
+            6.324_555_320_336_759, // sqrt(2^2 + 6^2)
+        );
+        let cones = (
+            crate::make_cone(o, 2.0, 4.0, 9.0).unwrap(),
+            moved(
+                crate::make_cone(o, 7.0, 0.0, 3.0).unwrap(),
+                [0.0, 12.0, -10.0],
+            ),
+            10.440_306_508_910_55, // sqrt(3^2 + 10^2)
+        );
+        let all: Pick = |_| true;
+        let cone: Pick = |s| matches!(s, SurfaceKind::Cone(_));
+        let plane: Pick = |s| matches!(s, SurfaceKind::Plane(_));
+        for ((a, b, apart), of_a, of_b) in [(cylinders, all, all), (cones, cone, plane)] {
+            let (ao, bo) = (kernel_order(&a), kernel_order(&b));
+            let (af, bf) = (faces_on(&a, &ao, of_a), faces_on(&b, &bo, of_b));
+            let nearest = a.closest_faces(&ao, &af, &b, &bo, &bf).unwrap().distance;
+            assert!((nearest - apart).abs() <= 1e-6, "{nearest} for {apart}");
+            for (reach, near) in [
+                (0.5 * apart, false),
+                (apart - 1e-6, false),
+                (apart + 1e-6, true),
+                (1.001 * apart, true),
+                (1.03 * apart, true),
+                (1.07 * apart, true),
+                (2.0 * apart, true),
+            ] {
+                let there = a.faces_within(&ao, &af, &b, &bo, &bf, reach);
+                let back = b.faces_within(&bo, &bf, &a, &ao, &af, reach);
+                assert_eq!(
+                    (there, back),
+                    (Ok(near), Ok(near)),
+                    "{apart} apart, within {reach}"
+                );
+            }
+        }
+    }
+
     /// Two rings on one circle, 1 mm apart all along it: that they come within 2 mm is found in
     /// a small share of the work their nearest distance takes, as any place along them shows it.
     #[test]
