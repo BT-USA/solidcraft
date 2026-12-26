@@ -90,8 +90,9 @@ pub(crate) fn records_import_with_workers(records: &ImportRecords, workers: usiz
         report.issues.iter().filter(|i| i.kind == IssueKind::ImportedAsSurfaces).filter_map(|i| Some((i.item?, i.detail.clone()))).collect();
     // Pass 1: build every distinct original body (`copy_of.is_none()`) in parallel.
     let native = records.native;
-    // What a record's item cap rises with: these records' own serialised length, measured here
-    // from what was read, never a size a file states.
+    // What a record's item cap rises with: the length of the whole record set (every body, the
+    // warnings and the tree) as SolidCraft writes it again. Measured here, never a size a file
+    // states. It is not the length of the text read, which can be shorter.
     let bytes = u64::try_from(records_digest(records)?.bytes).unwrap_or(u64::MAX);
     let build_part = |r: &RecordBody| if native { native_part_of(r, bytes) } else { part_of(r, bytes) };
     let original_jobs: Vec<(usize, &RecordBody)> = records.bodies.iter().enumerate().filter(|(_, r)| r.copy_of.is_none()).collect();
@@ -690,9 +691,10 @@ fn unit(x: f32) -> f32 {
 }
 
 /// Validate a record body from a file before turning it into a [`Part`]: structural checks and
-/// geometric agreement run identically whether or not `native` is set. `bytes` is the serialised
-/// length of the records `r` is one of: their size raises the item cap as a STEP file's does
-/// ([`solidcore_ops::record_check::validate_file`]), so a large body SolidCraft wrote reads back.
+/// geometric agreement run identically whether or not `native` is set. `bytes` is the length of
+/// the whole record set `r` is one of, as SolidCraft writes it again: it raises the item cap as a
+/// STEP file's length does ([`solidcore_ops::record_check::validate_file`]), so a large body
+/// SolidCraft wrote can read back, up to that cap's ceiling.
 fn checked_record_brep(r: &RecordBody, bytes: u64) -> std::result::Result<&Brep, String> {
     let brep = r.brep.as_ref().ok_or("no record")?;
     if r.face_origin.len() != brep.faces.len() {

@@ -1218,7 +1218,8 @@ fn box_with_dense_edge(points: usize, at: impl Fn(usize, [f64; 3], [f64; 3]) -> 
 #[test]
 fn a_record_past_the_fixed_item_cap_reads_when_its_size_pays_for_it() {
     // A body the kernel built can hold more items than the fixed cap on a record from outside it.
-    // SolidCraft writes its record, so it reads it back: the cap rises with the records' size.
+    // SolidCraft writes its record, so it should read it back: the cap rises with the length of
+    // the records as SolidCraft writes them.
     let n = brep::MAX_ITEMS;
     let records = box_with_dense_edge(n, |i, a, b| std::array::from_fn(|k| a[k] + (b[k] - a[k]) * (i as f64 / (n - 1) as f64)));
     assert!(records.bodies[0].brep.as_ref().unwrap().validate().is_err(), "past the fixed cap");
@@ -1233,8 +1234,9 @@ fn a_record_past_the_fixed_item_cap_reads_when_its_size_pays_for_it() {
 
 #[test]
 fn a_record_with_more_items_than_its_size_pays_for_is_refused() {
-    // Points written as short as they can be, 14 bytes an item where the cap charges 16: a small
-    // input cannot claim the raised cap, and the body is refused before anything is built.
+    // Points as short as SolidCraft writes them, 14 bytes an item where the cap charges 16: the
+    // records as written again do not pay for a raised cap, and the body is refused before
+    // anything is built.
     let n = brep::MAX_ITEMS;
     let records = box_with_dense_edge(n, |i, _, _| [if i % 2 == 0 { 0.0 } else { 1.0 }, 0.0, 0.0]);
     let bytes = records_digest(&records).unwrap().bytes as u64;
